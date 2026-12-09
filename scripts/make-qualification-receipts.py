@@ -115,6 +115,7 @@ def window_receipt(soak, gate, artifacts):
             "artifacts": artifacts, "start": samples[0]["at"], "finished": samples[-1]["at"], "samples": samples,
             "window_hours": hours, "package_version": config.get("package_version"),
             "soak_head_sha256": head, "retried_samples": sum(1 for row in rows if row["attempts"] == 2),
+            "retried_sample_sequences": [row["index"] for row in rows if row["attempts"] == 2],
             "scope": driver.scope(config), **({"domains": domain_cycles(soak, rows, domains)} if routine else {})}
 
 

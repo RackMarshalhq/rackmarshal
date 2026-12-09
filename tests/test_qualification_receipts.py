@@ -36,7 +36,7 @@ class ReceiptTests(unittest.TestCase):
         self.sums = self.dir / "dist.sha256"
         self.sums.write_text("".join("%s  dist/%s\n" % (h, n) for n, h in sorted(ARTIFACTS.items())))
 
-    def soak(self, hours, finish=True, minimum=2, routine=None, same_observation=False):
+    def soak(self, hours, finish=True, minimum=2, routine=None, same_observation=False, glitch_last=False):
         """A real soak folder made by the soak driver, with one 'hour' shrunk to 10 ms."""
         helper = soak_tests.DriverTests("test_samples_chain_and_validate")
         helper.setUp()
@@ -50,7 +50,7 @@ class ReceiptTests(unittest.TestCase):
         helper.take(same_observation=same_observation)
         if finish:
             time.sleep(hours * 0.01 + 0.05)
-            helper.take(same_observation=same_observation)
+            helper.take(same_observation=same_observation, fail_first=1 if glitch_last else 0)
         return helper.work
 
     def run_tool(self, *argv):
@@ -113,6 +113,15 @@ class ReceiptTests(unittest.TestCase):
         self.assertEqual(receipt["domains"], {"PVE": {"distinct_observations": 2}, "ZFS": {"distinct_observations": 2}})
         self.assertEqual(receipt["scope"], "routine use of real systems; domains: PVE, ZFS")
         gate.verify_window(receipt, "production_routine_use", min_hours=0.0001)
+
+    def test_a_retried_sample_is_listed_in_the_receipt(self):
+        original = receipts.driver.RETRY_WAIT_SECONDS
+        receipts.driver.RETRY_WAIT_SECONDS = 0
+        self.addCleanup(setattr, receipts.driver, "RETRY_WAIT_SECONDS", original)
+        code, text = self.window(self.soak(72, routine=["PVE"], glitch_last=True), "production_routine_72h")
+        self.assertEqual(code, 0, text)
+        receipt = json.loads((self.out / "production_routine_72h.json").read_text())
+        self.assertEqual((receipt["retried_samples"], receipt["retried_sample_sequences"]), (1, [1]))
 
     def test_soak_kind_must_match_the_gate(self):
         code, text = self.window(self.soak(72), "production_routine_72h")

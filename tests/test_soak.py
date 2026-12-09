@@ -244,8 +244,10 @@ class DriverTests(unittest.TestCase):
         """A stand-in for sample.py that writes the same files without running any check."""
         state = {"left": fail_first}
         self.samples_written = getattr(self, "samples_written", 0)
+        self.retry_since = getattr(self, "retry_since", [])
 
-        def run_once(out):
+        def run_once(out, **kwargs):
+            self.retry_since.append(kwargs.get("since"))
             (out / "sampler.log").write_text("log\n")
             if state["left"] > 0:
                 state["left"] -= 1
@@ -376,6 +378,44 @@ class DriverTests(unittest.TestCase):
         self.assertEqual(row["scope"], "routine use of real systems; domains: PVE, ZFS")
         self.assertEqual(driver.expected_checks({}), driver.CHECKS)
         self.assertEqual(driver.expected_checks(self.config), sample.expected_checks(self.config))
+
+    def routine(self):
+        self.config["routine_domains"] = ["PVE"]
+        self.config["window_hours"] = 72
+        (self.work / "config.json").unlink()
+        common.save(self.work / "config.json", self.config)
+        old = driver.RETRY_WAIT_SECONDS
+        driver.RETRY_WAIT_SECONDS = 0
+        self.addCleanup(setattr, driver, "RETRY_WAIT_SECONDS", old)
+
+    def test_routine_retry_gets_a_log_window_after_the_failed_attempt(self):
+        self.routine()
+        row = self.take(fail_first=1)
+        self.assertEqual(row["attempts"], 2)
+        first, retry = self.retry_since
+        self.assertIsNone(first)
+        glitch = common.load(self.work / "glitches" / "00000000-attempt1" / "GLITCH.json")
+        self.assertEqual(retry, glitch["retry_journal_since"])
+        self.assertGreaterEqual(retry, driver.journal_since(glitch["at"]["utc_ns"]))
+        driver.validate_chain(self.work, self.config)
+
+    def test_routine_sample_failing_twice_still_stops(self):
+        self.routine()
+        with self.assertRaisesRegex(ValueError, "failed twice"):
+            self.take(fail_first=2)
+
+    def test_synthetic_retry_is_unchanged(self):
+        row = self.take(fail_first=1)
+        self.assertEqual((row["attempts"], self.retry_since), (2, [None, None]))
+        glitch = common.load(self.work / "glitches" / "00000000-attempt1" / "GLITCH.json")
+        self.assertNotIn("retry_journal_since", glitch)
+
+    def test_routine_retry_waits_before_trying_again(self):
+        self.routine()
+        driver.RETRY_WAIT_SECONDS = 0.3
+        began = time.monotonic()
+        self.take(fail_first=1)
+        self.assertGreaterEqual(time.monotonic() - began, 0.3)
 
     def short_window(self, seconds, minimum):
         """Shrink the default 24-hour window to `seconds` with `minimum` samples."""
