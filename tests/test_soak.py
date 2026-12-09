@@ -206,6 +206,28 @@ def kit_hashes():
     return {p.name: common.sha256(p.read_bytes()) for p in sorted(KIT.glob("*.py"))}
 
 
+class DomainFreshnessTests(unittest.TestCase):
+    def reply(self, *items, code=200):
+        return lambda path: (code, {"api_version": "v1", "data": list(items)})
+
+    def item(self, domain, state="OK", observed="2026-01-01T00:00:00Z"):
+        return {"domain": domain, "last_observation": {"observed_at": observed},
+                "freshness": {"state": state, "age_seconds": 30}}
+
+    def test_fresh_domains_pass_and_are_recorded(self):
+        result = checks.domain_freshness(["PVE", "ZFS"], self.reply(self.item("PVE"), self.item("ZFS"), self.item("HA", "MISSING")))
+        self.assertEqual(result["result"], "PASS")
+        self.assertEqual(set(result["domains"]), {"PVE", "ZFS"})
+
+    def test_stale_missing_or_unreported_domains_fail(self):
+        with self.assertRaisesRegex(ValueError, "PVE is not fresh \\(STALE\\)"):
+            checks.domain_freshness(["PVE"], self.reply(self.item("PVE", "STALE")))
+        with self.assertRaisesRegex(ValueError, "ZFS is not reported"):
+            checks.domain_freshness(["ZFS"], self.reply(self.item("PVE")))
+        with self.assertRaisesRegex(ValueError, "returned 503"):
+            checks.domain_freshness(["PVE"], self.reply(code=503))
+
+
 class DriverTests(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
@@ -218,9 +240,10 @@ class DriverTests(unittest.TestCase):
         common.save(self.work / "config.json", self.config)
         self.failures = 0
 
-    def fake_sampler(self, fail_first=0, result="CHECKS_PASS"):
+    def fake_sampler(self, fail_first=0, result="CHECKS_PASS", same_observation=False):
         """A stand-in for sample.py that writes the same files without running any check."""
         state = {"left": fail_first}
+        self.samples_written = getattr(self, "samples_written", 0)
 
         def run_once(out):
             (out / "sampler.log").write_text("log\n")
@@ -230,8 +253,14 @@ class DriverTests(unittest.TestCase):
                 return 1
             (out / "checks").mkdir()
             summary = {}
-            for name in driver.CHECKS:
-                common.save(out / "checks" / (name + ".json"), {"result": "PASS"})
+            self.samples_written += 1
+            observation = {"id": 1 if same_observation else self.samples_written}
+            for name in driver.expected_checks(self.config):
+                body = {"result": "PASS"}
+                if name == driver.ROUTINE_CHECK:
+                    body["domains"] = {d: {"last_observation": observation, "age_seconds": 5}
+                                       for d in self.config["routine_domains"]}
+                common.save(out / "checks" / (name + ".json"), body)
                 digest = common.sha256((out / "checks" / (name + ".json")).read_bytes())
                 summary[name] = {"result": "PASS", "execution_receipt": name + ".json",
                                  "execution_receipt_sha256": digest}
@@ -336,6 +365,17 @@ class DriverTests(unittest.TestCase):
         common.save(self.work / "config.json", self.config)
         with self.assertRaisesRegex(ValueError, "boot changed"):
             self.take()
+
+    def test_routine_use_soak_requires_the_domain_check(self):
+        self.config["routine_domains"] = ["PVE", "ZFS"]
+        self.config["window_hours"] = 72
+        (self.work / "config.json").unlink()
+        common.save(self.work / "config.json", self.config)
+        row = self.take()
+        self.assertIn("domain_freshness", row["checks"])
+        self.assertEqual(row["scope"], "routine use of real systems; domains: PVE, ZFS")
+        self.assertEqual(driver.expected_checks({}), driver.CHECKS)
+        self.assertEqual(driver.expected_checks(self.config), sample.expected_checks(self.config))
 
     def short_window(self, seconds, minimum):
         """Shrink the default 24-hour window to `seconds` with `minimum` samples."""
@@ -509,6 +549,7 @@ class LauncherTests(unittest.TestCase):
                     return 1, ""
                 helper = DriverTests("test_samples_chain_and_validate")
                 helper.work = args["work"]
+                helper.config = common.load(args["work"] / "config.json")
                 helper.failures = 0
                 driver.take_sample(args["work"], args["kit_dest"], helper.fake_sampler())
                 return 0, ""
@@ -614,6 +655,23 @@ class LauncherTests(unittest.TestCase):
         self.assertEqual(report["window_hours"], 72)
         self.assertIn("after about 72 h", report["read_result"])
         self.assertEqual(common.load(args["work"] / "config.json")["window_hours"], 72)
+        self.assertNotIn("routine_domains", common.load(args["work"] / "config.json"))
+
+    def test_routine_use_domains_are_checked(self):
+        self.assertEqual(launch.routine_domains("", 72), [])
+        self.assertEqual(launch.routine_domains("zfs, pve,PVE", 72), ["PVE", "ZFS"])
+        with self.assertRaisesRegex(ValueError, "needs --window-hours 72"):
+            launch.routine_domains("PVE", 24)
+        with self.assertRaisesRegex(ValueError, "unknown domain"):
+            launch.routine_domains("PVE,TOASTER", 72)
+
+    def test_launch_records_routine_use(self):
+        args = self.machine()
+        report = launch.launch(run=self.fake_systemctl(args), window_hours=72, routine=("ZFS", "PVE"), **args)
+        self.assertEqual(report["scope"], "routine use of real systems; domains: PVE, ZFS")
+        self.assertEqual(common.load(args["work"] / "config.json")["routine_domains"], ["PVE", "ZFS"])
+        first = common.load(args["work"] / "receipts" / "00000000.json")
+        self.assertIn("domain_freshness", first["checks"])
 
     def test_command_line_window_choices(self):
         base = ["--target-hostname", "box", "--source-commit", "d" * 40]

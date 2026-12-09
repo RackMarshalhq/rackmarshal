@@ -4,9 +4,10 @@
 Three steps, each writing into one evidence folder (the folder you later upload with the
 Release Qualification Upload workflow):
 
-  window  A finished soak run becomes a window receipt (installer_soak_24h or synthetic_72h).
-          The whole soak folder (/var/lib/rackmarshal-soak, copied off the container) is checked
-          first: unbroken receipt chain, COMPLETE.json present, the right window length.
+  window  A finished soak run becomes a window receipt: installer_soak_24h or synthetic_72h from a
+          synthetic soak, production_routine_72h from a routine-use soak (--routine-use). The whole
+          soak folder (/var/lib/rackmarshal-soak, copied off the container) is checked first:
+          unbroken receipt chain, COMPLETE.json present, the right window length and kind of soak.
   gate    A one-line PASS receipt for a check a person did and recorded elsewhere
           (tests, lifecycle, privacy_review, dependency_review, activation_<mode>).
   record  Collect every receipt in the folder into release.json, with the gates still waiting
@@ -40,8 +41,10 @@ sys.path.insert(0, str(ROOT / "qualification" / "soak"))
 import driver  # noqa: E402  (the soak kit's own chain check)
 from common import load  # noqa: E402
 
-# Window gates this tool can make from a soak run: gate -> (receipt kind, window hours).
-WINDOW_GATES = {"installer_soak_24h": ("installer_soak", 24), "synthetic_72h": ("disposable_synthetic", 72)}
+# Window gates this tool can make from a soak run: gate -> (receipt kind, window hours, routine-use soak?).
+WINDOW_GATES = {"installer_soak_24h": ("installer_soak", 24, False),
+                "synthetic_72h": ("disposable_synthetic", 72, False),
+                "production_routine_72h": ("production_routine_use", 72, True)}
 SIMPLE_GATES = {"tests", "lifecycle", "privacy_review", "dependency_review"}
 ACTIVATIONS = {"local_explicit", "private_hosted_explicit", "desktop", "implicit", "other_clients",
                "broader_distribution"}
@@ -88,7 +91,7 @@ def write_new(folder, name, value):
 def window_receipt(soak, gate, artifacts):
     soak = Path(soak)
     need(gate in WINDOW_GATES, "window gates are %s" % ", ".join(sorted(WINDOW_GATES)))
-    kind, hours = WINDOW_GATES[gate]
+    kind, hours, routine = WINDOW_GATES[gate]
     need(not (soak / "STOP.json").exists(), "the soak stopped (STOP.json); it cannot be used as evidence")
     need((soak / "COMPLETE.json").is_file(), "the soak has not finished (no COMPLETE.json)")
     config = load(soak / "config.json")
@@ -102,12 +105,29 @@ def window_receipt(soak, gate, artifacts):
     need(complete["source_commit"] == config["source_commit"] and complete["head_sha256"] == head
          and complete["samples"] == len(rows), "COMPLETE.json does not match the receipt chain")
     need(COMMIT.fullmatch(config["source_commit"]), "the soak's source commit is not a full commit id")
+    domains = config.get("routine_domains") or []
+    if routine:
+        need(domains, "%s needs a routine-use soak (started with --routine-use)" % gate)
+    else:
+        need(not domains, "%s needs a synthetic soak; this one watched real systems (%s)" % (gate, ", ".join(domains)))
     samples = [{"sequence": row["index"], "at": iso(row["start"]["utc_ns"]), "result": "PASS"} for row in rows]
     return {"gate": gate, "result": "PASS", "kind": kind, "source_commit": config["source_commit"],
             "artifacts": artifacts, "start": samples[0]["at"], "finished": samples[-1]["at"], "samples": samples,
             "window_hours": hours, "package_version": config.get("package_version"),
             "soak_head_sha256": head, "retried_samples": sum(1 for row in rows if row["attempts"] == 2),
-            "scope": "disposable container; synthetic data only"}
+            "scope": driver.scope(config), **({"domains": domain_cycles(soak, rows, domains)} if routine else {})}
+
+
+def domain_cycles(soak, rows, domains):
+    """For each watched domain: how many different observations the samples saw (proof of repeated collection)."""
+    seen = {domain: set() for domain in domains}
+    for row in rows:
+        body = load(Path(soak) / "samples" / ("%08d" % row["index"]) / row["checks"]["domain_freshness"]["execution_receipt"])
+        for domain in domains:
+            seen[domain].add(json.dumps(body["domains"][domain]["last_observation"], sort_keys=True))
+    for domain, observations in seen.items():
+        need(len(observations) > 1, "domain %s showed the same observation in every sample; it never collected again" % domain)
+    return {domain: {"distinct_observations": len(observations)} for domain, observations in sorted(seen.items())}
 
 
 def simple_receipt(gate, source_commit, artifacts, note):

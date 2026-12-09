@@ -67,6 +67,21 @@ enabled at boot: if the machine reboots, the soak stops, because a reboot would 
 
 Never restart, resize, snapshot-restore or reboot the container while the soak runs.
 
+## Routine use of real systems (final releases)
+
+A final release also needs 72 hours of routine use against your real systems. Run the same kit on a
+**separate new container** that collects from your real systems with the domains you use. Never run
+it on your production installation. Add `--routine-use` with the domains to watch, for example:
+
+    python3 -I -B launch.py --target-hostname "$(hostname)" --source-commit <commit> \
+        --window-hours 72 --routine-use PVE,ZFS,HA
+
+Every sample then also checks that each named domain still reports fresh data (`/v1/domains`
+freshness `OK`). Because this container talks to real systems, any error a collector logs also stops
+the run (the `journal_errors` check), so a flaky network or a misconfigured credential costs a new run.
+`scripts/make-qualification-receipts.py window --gate production_routine_72h` accepts only such a soak,
+and refuses it if a domain showed the same observation in every sample.
+
 ## Read the result
 
 Everything is under `/var/lib/rackmarshal-soak`:

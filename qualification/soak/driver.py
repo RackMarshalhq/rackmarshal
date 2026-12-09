@@ -33,6 +33,18 @@ SAMPLER_TIMEOUT_SECONDS = 125
 LOG_TAIL = 4000
 CHECKS = ("installed_files", "units", "status_api", "database", "snapshots",
           "journal_errors", "resources", "fixture_cycles")
+ROUTINE_CHECK = "domain_freshness"
+
+
+def expected_checks(config):
+    """A routine-use soak (real systems, named domains) adds one check; a synthetic soak does not."""
+    return CHECKS + (ROUTINE_CHECK,) if config.get("routine_domains") else CHECKS
+
+
+def scope(config):
+    if config.get("routine_domains"):
+        return "routine use of real systems; domains: %s" % ", ".join(config["routine_domains"])
+    return "disposable container; synthetic data only"
 
 
 def window(config):
@@ -67,7 +79,7 @@ def validate_chain(work, config):
                 and row["result"] == "PASS", "receipt chain/failure")
         require(row["source_commit"] == config["source_commit"] and row["boot_id"] == config["boot_id"],
                 "receipt binding")
-        require(set(row["checks"]) == set(CHECKS) and all(v["result"] == "PASS" for v in row["checks"].values()),
+        require(set(row["checks"]) == set(expected_checks(config)) and all(v["result"] == "PASS" for v in row["checks"].values()),
                 "checks missing or failed")
         check_interval(row["start"], row["finish"])
         require(row["finish"]["monotonic_ns"] - row["start"]["monotonic_ns"] <= PERSIST_MAX_NS, "sample too long")
@@ -182,7 +194,8 @@ def take_sample(work, kit, run_once=None):
             return run_sampler(kit, work, path, since)
     attempts = sample_with_retry(work, index, out, config["source_commit"], run_once)
     summary = load(out / "checks" / "SAMPLE.json")
-    require(summary["result"] == "CHECKS_PASS" and set(summary["checks"]) == set(CHECKS), "sample result")
+    require(summary["result"] == "CHECKS_PASS" and set(summary["checks"]) == set(expected_checks(config)),
+            "sample result")
     require(Path("/proc/sys/kernel/random/boot_id").read_text().strip() == boot, "boot changed during sample")
     finish = clock()
     check_interval(start, finish)
@@ -194,7 +207,7 @@ def take_sample(work, kit, run_once=None):
               for name, value in summary["checks"].items()}
     row = {"index": index, "result": "PASS", "source_commit": config["source_commit"], "boot_id": boot,
            "start": start, "finish": finish, "previous_sha256": head, "checks": checks, "attempts": attempts,
-           "evidence": evidence, "scope": "disposable container; synthetic data only"}
+           "evidence": evidence, "scope": scope(config)}
     save(work / "receipts" / ("%08d.json" % index), row)
     if index == 0:
         save(work / "START.json", {"start": start, "receipt_sha256": sha256(canonical(row)),

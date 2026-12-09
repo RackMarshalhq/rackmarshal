@@ -7,6 +7,9 @@ Run it exactly like this (nothing else is accepted):
     python3 -I -B launch.py --target-hostname NAME --source-commit SHA [--window-hours 72] [--launch]
 
 --window-hours is 24 (the default; installer release candidates) or 72 (final releases).
+--routine-use PVE,ZFS,... (72 hours only) watches routine use of real systems instead: each sample also
+checks that every named monitoring domain still reports fresh data. Use it on a separate new
+container that collects from your real systems, never on your production installation.
 
 Without --launch it only prints a preflight report and changes nothing. With
 --launch it copies this kit to /opt/rackmarshal-soak, writes a pinned
@@ -44,6 +47,19 @@ UNIT = "rmq-soak"
 MARKER = Path("/etc/rackmarshal-soak-target")
 KIT_FILES = ("common.py", "checks.py", "fixture_cycles.py", "sample.py", "driver.py", "failure.py")
 SYSTEMCTL = "/usr/bin/systemctl"
+ROUTINE_DOMAINS = ("PVE", "ZFS", "BACKUP", "HA", "HARDWARE", "MOUNT")
+
+
+def routine_domains(text, window_hours):
+    """Parse --routine-use. Returns a sorted list (empty when not given); raises ValueError on a bad value."""
+    if not text:
+        return []
+    domains = sorted({part.strip().upper() for part in text.split(",") if part.strip()})
+    require(domains, "--routine-use needs at least one domain")
+    unknown = [d for d in domains if d not in ROUTINE_DOMAINS]
+    require(not unknown, "unknown domain(s) for --routine-use: %s (choose from %s)" % (", ".join(unknown), ", ".join(ROUTINE_DOMAINS)))
+    require(window_hours == 72, "--routine-use needs --window-hours 72")
+    return domains
 
 
 def invocation_problems(isolated, no_bytecode, umask, euid, platform, version):
@@ -176,7 +192,7 @@ def installed_site(venv):
 
 
 def build_config(*, source_commit, venv, state_db, snapshot_dir, kit_hashes, boot_id, hostname, run,
-                 window_hours=24):
+                 window_hours=24, routine=()):
     require(window_hours in driver.WINDOWS, "window_hours must be one of %s" % sorted(driver.WINDOWS))
     site = installed_site(venv)
     package = site / "rackmarshal"
@@ -191,7 +207,8 @@ def build_config(*, source_commit, venv, state_db, snapshot_dir, kit_hashes, boo
             "venv": str(venv), "state_db": str(state_db), "snapshot_dir": str(snapshot_dir),
             "package_version": version.strip(), "package_hashes": checks.hash_package(package),
             "migrations": migrations, "kit_hashes": kit_hashes, "launched_utc_ns": time.time_ns(),
-            "window_hours": window_hours, "cadence_seconds": 300, "max_gap_seconds": 420}
+            "window_hours": window_hours, "cadence_seconds": 300, "max_gap_seconds": 420,
+            **({"routine_domains": routine_domains(",".join(routine), window_hours)} if routine else {})}
 
 
 def copy_kit(source, destination, files=KIT_FILES):
@@ -219,7 +236,7 @@ def run_command(argv, timeout=60):
 
 
 def launch(*, kit, source_commit, hostname, venv, state_db, snapshot_dir, kit_dest, work, unit_dir, launch_dir,
-           owner, boot_id, run=run_command, window_hours=24):
+           owner, boot_id, run=run_command, window_hours=24, routine=()):
     """Do everything. Returns the report. On failure stops what it started and re-raises."""
     uid, gid = owner
     save(launch_dir / "LAUNCH-INTENT.json", {"at": clock(), "source_commit": source_commit})
@@ -228,7 +245,7 @@ def launch(*, kit, source_commit, hostname, venv, state_db, snapshot_dir, kit_de
         kit_hashes = copy_kit(kit, kit_dest)
         config = build_config(source_commit=source_commit, venv=venv, state_db=state_db, snapshot_dir=snapshot_dir,
                               kit_hashes=kit_hashes, boot_id=boot_id, hostname=hostname, run=run,
-                              window_hours=window_hours)
+                              window_hours=window_hours, routine=routine)
         work.mkdir(mode=0o700)
         os.chown(work, uid, gid)
         for name in ("samples", "receipts"):
@@ -269,7 +286,7 @@ def launch(*, kit, source_commit, hostname, venv, state_db, snapshot_dir, kit_de
     report = {"result": "SOAK_STARTED", "source_commit": source_commit, "package_version": config["package_version"],
               "config_sha256": sha256(canonical(config)), "first_receipt_sha256": sha256(canonical(first)),
               "first_start": first["start"], "work": str(work), "completion": "PENDING",
-              "enabled_on_boot": False, "window_hours": window_hours,
+              "enabled_on_boot": False, "window_hours": window_hours, "scope": driver.scope(config),
               "read_result": "after about %d h: %s/COMPLETE.json exists and the chain validates; STOP.json means failed"
                              % (window_hours, work)}
     save(launch_dir / "LAUNCHED.json", report)
@@ -282,6 +299,8 @@ def parse(argv):
     parser.add_argument("--source-commit", required=True)
     parser.add_argument("--window-hours", type=int, choices=sorted(driver.WINDOWS), default=24,
                         help="24 (default, installer release candidates) or 72 (final releases)")
+    parser.add_argument("--routine-use", default="", metavar="DOMAINS",
+                        help="comma-separated domains to watch on a container using real systems (needs 72 hours)")
     parser.add_argument("--launch", action="store_true", help="really start the soak (default: preflight only)")
     return parser.parse_args(argv)
 
@@ -299,6 +318,11 @@ def main(argv=None):
                                     os.geteuid(), sys.platform, sys.version_info[:2])
     problems += target_problems(args.target_hostname, socket.gethostname())
     problems += source_commit_problems(args.source_commit)
+    try:
+        routine = routine_domains(args.routine_use, args.window_hours)
+    except ValueError as error:
+        problems.append(str(error))
+        routine = []
     problems += kit_problems(kit)
     problems += install_problems(venv, state_db, snapshot_dir, run_command)
     problems += existing_problems([kit_dest, work, launch_dir / "LAUNCH-INTENT.json",
@@ -310,7 +334,8 @@ def main(argv=None):
         for problem in problems:
             print("  - " + problem)
         return 2
-    print("PREFLIGHT_OK (window: %d hours)" % args.window_hours)
+    print("PREFLIGHT_OK (window: %d hours%s)" % (args.window_hours,
+                                                 "; routine use of " + ", ".join(routine) if routine else ""))
     if not args.launch:
         print("Nothing was changed. Add --launch to start the soak.")
         return 0
@@ -320,7 +345,7 @@ def main(argv=None):
     report = launch(kit=kit, source_commit=args.source_commit, hostname=args.target_hostname, venv=venv,
                     state_db=state_db, snapshot_dir=snapshot_dir, kit_dest=kit_dest, work=work, unit_dir=unit_dir,
                     launch_dir=launch_dir, owner=(account.pw_uid, account.pw_gid), boot_id=boot_id,
-                    window_hours=args.window_hours)
+                    window_hours=args.window_hours, routine=routine)
     print(json.dumps(report, indent=2))
     return 0
 
