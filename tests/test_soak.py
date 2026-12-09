@@ -341,20 +341,21 @@ class DriverTests(unittest.TestCase):
         self.addCleanup(setattr, driver, "MIN_SAMPLES", 280)
 
     def test_a_long_enough_window_with_too_few_samples_does_not_complete(self):
-        self.short_window(0.4, 4)
+        # The window must outlast two samples even on a slow CI runner (0.4 s did not, once).
+        self.short_window(3, 4)
         self.take()
         self.take()
-        time.sleep(0.45)
+        time.sleep(3.05)
         with self.assertRaisesRegex(ValueError, "too few samples"):
             self.take()
         self.assertFalse((self.work / "COMPLETE.json").exists())
 
     def test_window_completion_writes_a_summary(self):
-        self.short_window(0.4, 3)
+        self.short_window(3, 3)  # long enough for two samples on a slow CI runner
         self.take()
         self.take()
         self.assertFalse((self.work / "COMPLETE.json").exists())
-        time.sleep(0.45)
+        time.sleep(3.05)
         self.take()
         done = common.load(self.work / "COMPLETE.json")
         self.assertEqual((done["result"], done["samples"]), ("SOAK_WINDOW_COMPLETE", 3))
