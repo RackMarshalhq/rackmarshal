@@ -1,6 +1,6 @@
 # Exact candidate upload gate
 
-The manually dispatched Release Build workflow downloads a same-repository `release-qualification` artifact from the supplied run ID, builds the candidate, then runs `scripts/release-candidate-gate.py`. It uploads candidate assets only after the gate passes. It does not publish a release. The input bundle must contain only sanitized release evidence suitable for that repository's artifact audience; private operational payloads, bindings and credentials remain in private storage.
+The manually dispatched Release Build workflow downloads a same-repository `release-qualification` artifact from the supplied run ID (made by the Release Qualification Upload workflow, see below), builds the candidate, then runs `scripts/release-candidate-gate.py`. It uploads candidate assets only after the gate passes. It does not publish a release. The input bundle must contain only sanitized release evidence suitable for that repository's artifact audience; private operational payloads, bindings and credentials remain in private storage.
 
 Run locally from a clean exact source checkout:
 
@@ -21,3 +21,7 @@ A window receipt additionally contains `kind` (`disposable_synthetic` or `produc
 A new candidate starts with both window gates PENDING. Never point its record at an earlier candidate's receipt: changed source or any changed artifact hash invalidates that binding. Local client installation/cache integrity, authenticated hosted explicit selection, and any additionally advertised client modes must be requalified for the new package. Packaging/toolchain differences that change bytes also require matching evidence; reproducibility claims are scoped to the retained toolchain.
 
 The privacy scanner limits each expanded member and XZ dictionary to 64 MiB, total scanned bytes to 256 MiB, entries to 10,000 and nesting to 12. Unsupported ZIP-LZMA streams (no decoder memory-limit API), trailing/concatenated XZ streams and malformed archives fail closed. Generated release ZIPs use supported compression.
+
+## Uploading the evidence
+
+The manually dispatched **Release Qualification Upload** workflow makes the `release-qualification` artifact. Put `release.json` and the receipt files it names, all directly in one folder, on a branch, and run the workflow on that branch with that folder. Anything on a branch is readable by everyone who can read this repository, so only sanitized evidence belongs there. Before uploading, `scripts/check-qualification-bundle.py` refuses anything but plain `.json` files, links, subfolders, files no PASS gate names, receipts whose SHA-256 differs from `release.json`, and anything the release privacy patterns match. It does not judge the evidence; `release-candidate-gate.py` does that in Release Build. Pass the upload run's id to Release Build as `qualification_run_id`, and choose `gate_scope: stable` for a final (non-rc) release.
