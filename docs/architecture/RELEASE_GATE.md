@@ -22,6 +22,10 @@ A new candidate starts with both window gates PENDING. Never point its record at
 
 The privacy scanner limits each expanded member and XZ dictionary to 64 MiB, total scanned bytes to 256 MiB, entries to 10,000 and nesting to 12. Unsupported ZIP-LZMA streams (no decoder memory-limit API), trailing/concatenated XZ streams and malformed archives fail closed. Generated release ZIPs use supported compression.
 
+## Making the receipts
+
+`scripts/make-qualification-receipts.py` writes the evidence folder. `window` turns a finished soak folder (copied from `/var/lib/rackmarshal-soak`) into an `installer_soak_24h` or `synthetic_72h` receipt after re-checking its whole receipt chain and window length; `gate` writes a PASS receipt with a note for a check recorded elsewhere (`tests`, `lifecycle`, `privacy_review`, `dependency_review`, `activation_<mode>`); `record` collects them into `release.json`, marking named gates PENDING. Every receipt is bound to the commit and to the release files listed in `sha256sum dist/*` output. Receipts leave out the soak's host name and machine details. It does not yet make a `production_routine_72h` receipt.
+
 ## Uploading the evidence
 
 The manually dispatched **Release Qualification Upload** workflow makes the `release-qualification` artifact. Put `release.json` and the receipt files it names, all directly in one folder, on a branch, and run the workflow on that branch with that folder. Anything on a branch is readable by everyone who can read this repository, so only sanitized evidence belongs there. Before uploading, `scripts/check-qualification-bundle.py` refuses anything but plain `.json` files, links, subfolders, files no PASS gate names, receipts whose SHA-256 differs from `release.json`, and anything the release privacy patterns match. It does not judge the evidence; `release-candidate-gate.py` does that in Release Build. Pass the upload run's id to Release Build as `qualification_run_id`, and choose `gate_scope: stable` for a final (non-rc) release.
