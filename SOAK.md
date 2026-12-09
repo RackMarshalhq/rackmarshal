@@ -1,8 +1,8 @@
-# Soak test: run an installed RackMarshal for 24 hours
+# Soak test: run an installed RackMarshal for 24 or 72 hours
 
 A soak test installs RackMarshal on a throwaway container, leaves it running, and checks it every
-five minutes for 24 hours. It answers one question: does the installed product stay healthy, or does
-it drift, leak, restart or log errors when nobody is touching it?
+five minutes for 24 hours (or 72 hours for a final release). It answers one question: does the
+installed product stay healthy, or does it drift, leak, restart or log errors when nobody is touching it?
 
 It is for people preparing a release. You do not need it to use RackMarshal.
 
@@ -31,7 +31,7 @@ receipt before it, so a missing, edited or reordered sample is detected.
 * The optional MCP server, tunnel and local-AI explainer are not part of the base install and are
   not tested here.
 * The backup domain is not supported for new installations in 1.3 and is not exercised.
-* A pass means "this build stayed healthy for 24 hours on that container". It is not a security audit.
+* A pass means "this build stayed healthy for the whole window on that container". It is not a security audit.
 
 ## Before you start
 
@@ -52,6 +52,10 @@ receipt before it, so a missing, edited or reordered sample is detected.
     cd qualification/soak
     python3 -I -B launch.py --target-hostname "$(hostname)" --source-commit <40-character commit id>
 
+Add `--window-hours 72` to both commands for the 72-hour window a final release needs; the default
+is 24 hours, which is enough only for an installer release candidate. The window is fixed when the
+soak starts and cannot be changed afterwards.
+
 That is a **preflight only**. It prints `PREFLIGHT_OK`, or a list of what is wrong, and changes
 nothing. It refuses, among other things, if it was not started with `-I -B` and `umask 077`, if you
 are not root, if the hostname or marker does not match, if RackMarshal is not installed, or if a
@@ -61,13 +65,14 @@ When the preflight is clean, run the same command with `--launch` added. It then
 sample immediately, and only if that passes does it start the five-minute timer. The timer is not
 enabled at boot: if the machine reboots, the soak stops, because a reboot would invalidate it.
 
-Never restart, resize, snapshot-restore or reboot the container during the 24 hours.
+Never restart, resize, snapshot-restore or reboot the container while the soak runs.
 
 ## Read the result
 
 Everything is under `/var/lib/rackmarshal-soak`:
 
-* `COMPLETE.json` exists: the window finished. It needs at least 24 hours **and** 280 samples.
+* `COMPLETE.json` exists: the window finished. A 24-hour window needs at least 24 hours **and** 280
+  samples; a 72-hour window needs at least 72 hours **and** 840 samples. `window_hours` in the file says which.
 * `STOP.json` exists: the soak failed and will never run again. It says why. The failed sample is kept
   under `samples/` and `glitches/`; nothing is deleted.
 * Neither exists: it is still running. Do not read elapsed time as a pass.

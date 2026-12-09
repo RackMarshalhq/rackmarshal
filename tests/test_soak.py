@@ -1,5 +1,7 @@
 """The soak kit: checks, hash-chained driver and the real fixture cycles (no systemd, no network)."""
+import contextlib
 from contextlib import closing
+import io
 import json
 import os
 from pathlib import Path
@@ -336,9 +338,44 @@ class DriverTests(unittest.TestCase):
             self.take()
 
     def short_window(self, seconds, minimum):
-        driver.WINDOW_NS, driver.MIN_SAMPLES = int(seconds * 10**9), minimum
-        self.addCleanup(setattr, driver, "WINDOW_NS", 86400 * 10**9)
-        self.addCleanup(setattr, driver, "MIN_SAMPLES", 280)
+        """Shrink the default 24-hour window to `seconds` with `minimum` samples."""
+        self.scaled_hours(seconds / 24, {24: minimum, 72: minimum})
+
+    def scaled_hours(self, hour_seconds, windows):
+        old = (driver.HOUR_NS, driver.WINDOWS)
+        driver.HOUR_NS, driver.WINDOWS = int(hour_seconds * 10**9), windows
+        self.addCleanup(lambda: setattr(driver, "HOUR_NS", old[0]) or setattr(driver, "WINDOWS", old[1]))
+
+    def use_window(self, hours):
+        self.config["window_hours"] = hours
+        (self.work / "config.json").unlink()
+        common.save(self.work / "config.json", self.config)
+
+    def test_window_lengths_and_minimum_samples(self):
+        self.assertEqual(driver.window({}), (24 * 3600 * 10**9, 280))
+        self.assertEqual(driver.window({"window_hours": 24}), (24 * 3600 * 10**9, 280))
+        self.assertEqual(driver.window({"window_hours": 72}), (72 * 3600 * 10**9, 840))
+        with self.assertRaisesRegex(ValueError, "unsupported window_hours"):
+            driver.window({"window_hours": 48})
+
+    def test_unsupported_window_stops_before_sampling(self):
+        self.use_window(48)
+        with self.assertRaisesRegex(ValueError, "unsupported window_hours"):
+            self.take()
+        self.assertEqual(list((self.work / "samples").iterdir()), [])
+
+    def test_a_72_hour_window_does_not_complete_at_24_hours(self):
+        # One "hour" is 0.1 s here: 24 h = 2.4 s, 72 h = 7.2 s.
+        self.scaled_hours(0.1, {24: 2, 72: 3})
+        self.use_window(72)
+        self.take()
+        time.sleep(2.5)
+        self.take()
+        self.assertFalse((self.work / "COMPLETE.json").exists())
+        time.sleep(4.8)
+        self.take()
+        done = common.load(self.work / "COMPLETE.json")
+        self.assertEqual((done["result"], done["samples"], done["window_hours"]), ("SOAK_WINDOW_COMPLETE", 3, 72))
 
     def test_a_long_enough_window_with_too_few_samples_does_not_complete(self):
         # The window must outlast two samples even on a slow CI runner (0.4 s did not, once).
@@ -560,6 +597,30 @@ class LauncherTests(unittest.TestCase):
             launch.build_config(source_commit="d" * 40, venv=args["venv"], state_db=args["state_db"],
                                 snapshot_dir=args["snapshot_dir"], kit_hashes={}, boot_id=BOOT, hostname="box",
                                 run=lambda argv, timeout=60: (0, "x"))
+
+    def test_window_hours_is_recorded_and_limited(self):
+        args = self.machine()
+        common_args = dict(source_commit="d" * 40, venv=args["venv"], state_db=args["state_db"],
+                           snapshot_dir=args["snapshot_dir"], kit_hashes={}, boot_id=BOOT, hostname="box",
+                           run=lambda argv, timeout=60: (0, "1.3.0\n"))
+        self.assertEqual(launch.build_config(**common_args)["window_hours"], 24)
+        self.assertEqual(launch.build_config(window_hours=72, **common_args)["window_hours"], 72)
+        with self.assertRaisesRegex(ValueError, "window_hours"):
+            launch.build_config(window_hours=48, **common_args)
+
+    def test_launch_with_72_hours_reports_it(self):
+        args = self.machine()
+        report = launch.launch(run=self.fake_systemctl(args), window_hours=72, **args)
+        self.assertEqual(report["window_hours"], 72)
+        self.assertIn("after about 72 h", report["read_result"])
+        self.assertEqual(common.load(args["work"] / "config.json")["window_hours"], 72)
+
+    def test_command_line_window_choices(self):
+        base = ["--target-hostname", "box", "--source-commit", "d" * 40]
+        self.assertEqual(launch.parse(base).window_hours, 24)
+        self.assertEqual(launch.parse(base + ["--window-hours", "72"]).window_hours, 72)
+        with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
+            launch.parse(base + ["--window-hours", "48"])
 
     def test_command_line_refuses_without_changing_anything(self):
         import subprocess

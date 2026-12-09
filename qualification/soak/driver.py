@@ -5,7 +5,8 @@ Rules (kept from the first qualification harness):
   * one failed sample is quarantined under glitches/ and retried once; at most
     MAX_GLITCHES in a window; a second failure of the same sample stops the run;
   * any stop writes STOP.json, which permanently refuses further samples;
-  * the window completes (COMPLETE.json) only after 24 hours AND MIN_SAMPLES samples.
+  * the window completes (COMPLETE.json) only after the chosen window (24 or 72 hours,
+    fixed at launch in config.json) AND that window's minimum number of samples.
 """
 import fcntl
 import os
@@ -21,8 +22,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from common import canonical, check_interval, clock, decode, load, read_bytes, require, save, sha256
 
-WINDOW_NS = 86400 * 10**9
-MIN_SAMPLES = 280
+HOUR_NS = 3600 * 10**9
+# Window length in hours -> minimum samples. One sample every 5 minutes gives 12 an hour; the
+# minimum allows about 3% to be lost (24 h: 288 nominal, 280 required; 72 h: 864 nominal, 840).
+WINDOWS = {24: 280, 72: 840}
 MAX_GLITCHES = 2
 MAX_GAP_SECONDS = 420
 PERSIST_MAX_NS = 270 * 10**9
@@ -30,6 +33,13 @@ SAMPLER_TIMEOUT_SECONDS = 125
 LOG_TAIL = 4000
 CHECKS = ("installed_files", "units", "status_api", "database", "snapshots",
           "journal_errors", "resources", "fixture_cycles")
+
+
+def window(config):
+    """(window length in ns, minimum samples) for this run. Configs written before 72 h existed mean 24 h."""
+    hours = config.get("window_hours", 24)
+    require(hours in WINDOWS, "unsupported window_hours: %r" % (hours,))
+    return hours * HOUR_NS, WINDOWS[hours]
 
 
 def journal_since(utc_ns):
@@ -152,6 +162,7 @@ def take_sample(work, kit, run_once=None):
     work, kit = Path(work), Path(kit)
     config = load(work / "config.json")
     verify_kit(kit, config)
+    window(config)
     require(not (work / "STOP.json").exists() and not (work / "COMPLETE.json").exists(), "stopped or completed run")
     boot = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
     require(boot == config["boot_id"], "boot changed")
@@ -189,12 +200,14 @@ def take_sample(work, kit, run_once=None):
         save(work / "START.json", {"start": start, "receipt_sha256": sha256(canonical(row)),
                                    "source_commit": config["source_commit"], "boot_id": boot})
     first = rows[0] if rows else row
-    if rows and start["monotonic_ns"] - first["start"]["monotonic_ns"] >= WINDOW_NS:
-        require(start["utc_ns"] - first["start"]["utc_ns"] >= WINDOW_NS, "UTC span insufficient")
-        require(index + 1 >= MIN_SAMPLES, "too few samples for window")
+    window_ns, min_samples = window(config)
+    if rows and start["monotonic_ns"] - first["start"]["monotonic_ns"] >= window_ns:
+        require(start["utc_ns"] - first["start"]["utc_ns"] >= window_ns, "UTC span insufficient")
+        require(index + 1 >= min_samples, "too few samples for window")
         save(work / "COMPLETE.json", {"result": "SOAK_WINDOW_COMPLETE", "first": first["start"], "last": start,
                                       "samples": index + 1, "head_sha256": sha256(canonical(row)),
-                                      "source_commit": config["source_commit"]})
+                                      "source_commit": config["source_commit"],
+                                      "window_hours": config.get("window_hours", 24)})
     return row
 
 
