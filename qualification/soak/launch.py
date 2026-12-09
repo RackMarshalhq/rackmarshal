@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
-"""Start a 24-hour soak of an INSTALLED RackMarshal on a disposable container.
+"""Start a 24-hour (or 72-hour) soak of an INSTALLED RackMarshal on a disposable container.
 
 Run it exactly like this (nothing else is accepted):
 
     umask 077
-    python3 -I -B launch.py --target-hostname NAME --source-commit SHA [--launch]
+    python3 -I -B launch.py --target-hostname NAME --source-commit SHA [--window-hours 72] [--launch]
+
+--window-hours is 24 (the default; installer release candidates) or 72 (final releases).
 
 Without --launch it only prints a preflight report and changes nothing. With
 --launch it copies this kit to /opt/rackmarshal-soak, writes a pinned
@@ -173,7 +175,9 @@ def installed_site(venv):
     return sites[0]
 
 
-def build_config(*, source_commit, venv, state_db, snapshot_dir, kit_hashes, boot_id, hostname, run):
+def build_config(*, source_commit, venv, state_db, snapshot_dir, kit_hashes, boot_id, hostname, run,
+                 window_hours=24):
+    require(window_hours in driver.WINDOWS, "window_hours must be one of %s" % sorted(driver.WINDOWS))
     site = installed_site(venv)
     package = site / "rackmarshal"
     with closing(sqlite3.connect("file:%s?mode=ro" % state_db, uri=True)) as db:
@@ -187,7 +191,7 @@ def build_config(*, source_commit, venv, state_db, snapshot_dir, kit_hashes, boo
             "venv": str(venv), "state_db": str(state_db), "snapshot_dir": str(snapshot_dir),
             "package_version": version.strip(), "package_hashes": checks.hash_package(package),
             "migrations": migrations, "kit_hashes": kit_hashes, "launched_utc_ns": time.time_ns(),
-            "window_hours": 24, "cadence_seconds": 300, "max_gap_seconds": 420}
+            "window_hours": window_hours, "cadence_seconds": 300, "max_gap_seconds": 420}
 
 
 def copy_kit(source, destination, files=KIT_FILES):
@@ -215,7 +219,7 @@ def run_command(argv, timeout=60):
 
 
 def launch(*, kit, source_commit, hostname, venv, state_db, snapshot_dir, kit_dest, work, unit_dir, launch_dir,
-           owner, boot_id, run=run_command):
+           owner, boot_id, run=run_command, window_hours=24):
     """Do everything. Returns the report. On failure stops what it started and re-raises."""
     uid, gid = owner
     save(launch_dir / "LAUNCH-INTENT.json", {"at": clock(), "source_commit": source_commit})
@@ -223,7 +227,8 @@ def launch(*, kit, source_commit, hostname, venv, state_db, snapshot_dir, kit_de
     try:
         kit_hashes = copy_kit(kit, kit_dest)
         config = build_config(source_commit=source_commit, venv=venv, state_db=state_db, snapshot_dir=snapshot_dir,
-                              kit_hashes=kit_hashes, boot_id=boot_id, hostname=hostname, run=run)
+                              kit_hashes=kit_hashes, boot_id=boot_id, hostname=hostname, run=run,
+                              window_hours=window_hours)
         work.mkdir(mode=0o700)
         os.chown(work, uid, gid)
         for name in ("samples", "receipts"):
@@ -264,8 +269,9 @@ def launch(*, kit, source_commit, hostname, venv, state_db, snapshot_dir, kit_de
     report = {"result": "SOAK_STARTED", "source_commit": source_commit, "package_version": config["package_version"],
               "config_sha256": sha256(canonical(config)), "first_receipt_sha256": sha256(canonical(first)),
               "first_start": first["start"], "work": str(work), "completion": "PENDING",
-              "enabled_on_boot": False,
-              "read_result": "after about 24 h: %s/COMPLETE.json exists and the chain validates; STOP.json means failed" % work}
+              "enabled_on_boot": False, "window_hours": window_hours,
+              "read_result": "after about %d h: %s/COMPLETE.json exists and the chain validates; STOP.json means failed"
+                             % (window_hours, work)}
     save(launch_dir / "LAUNCHED.json", report)
     return report
 
@@ -274,6 +280,8 @@ def parse(argv):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--target-hostname", required=True)
     parser.add_argument("--source-commit", required=True)
+    parser.add_argument("--window-hours", type=int, choices=sorted(driver.WINDOWS), default=24,
+                        help="24 (default, installer release candidates) or 72 (final releases)")
     parser.add_argument("--launch", action="store_true", help="really start the soak (default: preflight only)")
     return parser.parse_args(argv)
 
@@ -302,7 +310,7 @@ def main(argv=None):
         for problem in problems:
             print("  - " + problem)
         return 2
-    print("PREFLIGHT_OK")
+    print("PREFLIGHT_OK (window: %d hours)" % args.window_hours)
     if not args.launch:
         print("Nothing was changed. Add --launch to start the soak.")
         return 0
@@ -311,7 +319,8 @@ def main(argv=None):
     boot_id = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
     report = launch(kit=kit, source_commit=args.source_commit, hostname=args.target_hostname, venv=venv,
                     state_db=state_db, snapshot_dir=snapshot_dir, kit_dest=kit_dest, work=work, unit_dir=unit_dir,
-                    launch_dir=launch_dir, owner=(account.pw_uid, account.pw_gid), boot_id=boot_id)
+                    launch_dir=launch_dir, owner=(account.pw_uid, account.pw_gid), boot_id=boot_id,
+                    window_hours=args.window_hours)
     print(json.dumps(report, indent=2))
     return 0
 
