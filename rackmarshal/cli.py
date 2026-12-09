@@ -324,7 +324,7 @@ def _build_parser():
     add_config_option(
         commands.add_parser("doctor", help="Read-only first-run health check in plain words")
     )
-    full = commands.add_parser("upgrade", help="Upgrade 1.3.x to a newer 1.3.x (plan first; --apply runs it)")
+    full = commands.add_parser("upgrade", help="Check an upgrade from 1.3.x to a newer 1.3.x (plan only; applying is switched off in 1.3.0)")
     add_config_option(full)
     full.add_argument("--bundle", required=True, help="the extracted new installer bundle folder")
     full.add_argument("--wheel-sha256", required=True, help="checksum of the wheel in the bundle, copied from the release page")
@@ -332,7 +332,7 @@ def _build_parser():
     full.add_argument("--previous-sha256", required=True, help="checksum of that previous wheel")
     full.add_argument("--verify-timeout", type=int, default=1800, help="seconds to wait for every check to succeed after the upgrade")
     full.add_argument("--note", help="why (required with --apply)")
-    full.add_argument("--apply", action="store_true")
+    full.add_argument("--apply", action="store_true", help="switched off in 1.3.0; refused with an explanation")
     upgrade = commands.add_parser("upgrade-plan", help="Read-only check of whether an upgrade could be applied safely")
     add_config_option(upgrade)
     upgrade.add_argument("--wheel", required=True, help="the new release's rackmarshal-*.whl file")
