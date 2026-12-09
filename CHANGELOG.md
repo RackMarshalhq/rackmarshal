@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.3.0 — Release (release gate pending)
+
+The first final 1.3 release. It contains everything in 1.3.0rc1 and 1.3.0rc2 below, plus the changes listed here. 1.3 installs fresh only: there is no in-place upgrade into or out of 1.3.0.
+
+- **Fix: the mount check crashed when several problems on one mount recovered together.** A mount can have more than one open problem at once (for example "missing", then "wrong source"). When it came back healthy, RackMarshal wrote one "recovered" event per problem, the database refused the second one, and the mount check then failed on every run with its alerts stuck open. It now writes one "recovered" event for the mount and links every recovered problem to it. No database change. (Also on `main` as #77.)
+- **`rackmarshal upgrade` is plan only.** The apply step that 1.3.0rc2 added is switched off in 1.3.0: `rackmarshal upgrade --apply` is refused with an explanation before anything is read or run. The read-only plan (`rackmarshal upgrade` without `--apply`, and `rackmarshal upgrade-plan`) still works. `scripts/lifecycle.py` stays in the bundle as internal qualification tooling and is not an upgrade path. See UPGRADE.md.
+
+- Version 1.3.0 has not completed the release gate. The exact-artifact result will be stated in the release notes.
+
 ## 1.3.0rc2 — Release candidate (release gate pending)
 
 Fixes and friendlier tooling since 1.3.0rc1, including the first (unqualified) 1.3.x upgrade command. 1.3 still installs fresh only; upgrading is for testers who accept that it has not been qualified on a real system beyond one disposable-container trial.
