@@ -57,8 +57,10 @@ class UpgradeCommandTests(unittest.TestCase):
     child_status = 0
 
     def go(self, **kw):
+        """Run with the apply step switched on, as a later release would; see SwitchedOffTests for 1.3.0."""
         args = dict(site_packages=self.site, database=self.db, bundle=self.bundle, previous_wheel=self.previous,
-                    previous_sha256="a" * 64, wheel_sha256=self.wheel_sha, runner=self.runner, out=self.output.append)
+                    previous_sha256="a" * 64, wheel_sha256=self.wheel_sha, runner=self.runner, out=self.output.append,
+                    apply_switched_on=True)
         args.update(kw)
         return ua.run(**args)
 
@@ -134,6 +136,50 @@ class UpgradeCommandTests(unittest.TestCase):
             ["upgrade", "--bundle", "b", "--wheel-sha256", "x", "--previous-wheel", "p", "--previous-sha256", "y"])
         self.assertEqual((args.cmd, args.apply, args.verify_timeout), ("upgrade", False, 1800))
         self.assertEqual(cli.COMMANDS["upgrade"].__name__, "_cmd_upgrade")
+
+
+class SwitchedOffTests(unittest.TestCase):
+    """1.3.0 ships with the apply step switched off: plan only, and --apply is refused up front."""
+
+    def setUp(self):
+        self.helper = UpgradeCommandTests("test_command_is_registered")
+        self.helper.setUp()
+        self.addCleanup(self.helper.doCleanups)
+
+    def go(self, **kw):
+        kw.setdefault("apply_switched_on", ua.APPLY_SWITCHED_ON)
+        return self.helper.go(**kw)
+
+    def test_release_ships_with_apply_switched_off(self):
+        self.assertFalse(ua.APPLY_SWITCHED_ON)
+
+    def test_apply_is_refused_before_anything_runs(self):
+        for root in (True, False):
+            with self.assertRaisesRegex(ua.UpgradeRefused, "switched off in this release"):
+                self.go(apply=True, note="why", is_root=root)
+        self.assertEqual(self.helper.calls, [])
+        self.assertEqual(self.helper.output, [])
+
+    def test_plan_still_runs_and_offers_no_command(self):
+        self.assertEqual(self.go(), 0)
+        text = self.helper.text()
+        self.assertEqual(self.helper.calls, [])
+        self.assertIn("This command only checks; nothing was done.", text)
+        self.assertIn("Applying upgrades is switched off in this release", text)
+        self.assertNotIn("--apply", text)
+        self.assertNotIn("lifecycle.py", text)
+
+    def test_cli_refuses_apply_in_plain_words(self):
+        import io
+        from contextlib import redirect_stdout
+        from unittest import mock
+        args = cli._build_parser().parse_args(
+            ["upgrade", "--bundle", "b", "--wheel-sha256", "x", "--previous-wheel", "p", "--previous-sha256", "y",
+             "--apply", "--note", "why"])
+        buf = io.StringIO()
+        with mock.patch.object(cli, "load_config", return_value={"STATE_DB": "db"}), redirect_stdout(buf):
+            self.assertEqual(cli._cmd_upgrade(args), 2)
+        self.assertIn("Refused: Applying upgrades is switched off", buf.getvalue())
 
 
 if __name__ == "__main__":
