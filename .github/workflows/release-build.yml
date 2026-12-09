@@ -6,17 +6,18 @@ on:
   workflow_dispatch:
     inputs:
       qualification_run_id:
-        description: Same-repository run containing release-qualification receipts
+        description: Id of a Release Qualification Upload run (same repository) containing the release-qualification receipts
         required: true
         type: string
       gate_scope:
-        description: Evidence profile. installer-rc = 24-hour installer soak, no MCP client activation claimed (release candidates only)
+        description: Evidence profile. installer-rc = 24-hour installer soak, no MCP client activation claimed (release candidates only). stable = final releases (needs 72-hour production routine use too)
         required: false
         default: candidate
         type: choice
         options:
           - candidate
           - installer-rc
+          - stable
       draft_release_tag:
         description: Optional. An existing tag (for example v1.3.0-rc1) to attach the assets to as a DRAFT release
         required: false
