@@ -1,0 +1,14 @@
+{
+  "name": "installer",
+  "version": "1.1.0",
+  "sha256": "f55f5728ff61d3dd54dbc5a397cf3f7307cb64b180c20b72afbebf01c9e2c8a0",
+  "size": 464466,
+  "source_url": "https://pypi.org/pypi/installer/1.1.0/json",
+  "download_url": "https://files.pythonhosted.org/packages/d7/7a/63547a792a12148882205d79e07644091d5b7690f40c2bb9d41452a8bdc2/installer-1.1.0-py3-none-any.whl",
+  "requires_python": ">=3.10",
+  "requires_dist": null,
+  "vendored_packages": [],
+  "license_members": {
+    "installer-1.1.0.dist-info/licenses/LICENSE": "37b8b9f2569892fa54406383d431169dbb2115980d78b7efba6eeae5664c484f"
+  }
+}

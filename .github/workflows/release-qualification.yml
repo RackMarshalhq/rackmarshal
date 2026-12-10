@@ -1,0 +1,32 @@
+name: Release Qualification Upload
+# Uploads the release-qualification evidence that Release Build reads. It builds and publishes nothing.
+# How to use: put release.json and its receipt files in one folder on a branch (the evidence is then
+# visible to anyone who can read this repository, so it must already be sanitized), run this workflow
+# on that branch, and pass this run's id to Release Build as qualification_run_id.
+on:
+  workflow_dispatch:
+    inputs:
+      evidence_folder:
+        description: Folder on the chosen branch holding release.json and its receipts (for example qualification/evidence/v1.3.0)
+        required: true
+        type: string
+permissions:
+  contents: read
+jobs:
+  upload:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.11'
+      - name: Check the evidence folder (plain JSON only, receipts match, no private names)
+        env:
+          EVIDENCE_FOLDER: ${{ inputs.evidence_folder }}
+        run: python scripts/check-qualification-bundle.py "$EVIDENCE_FOLDER"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-qualification
+          path: ${{ inputs.evidence_folder }}/*.json
+          if-no-files-found: error
+          retention-days: 90

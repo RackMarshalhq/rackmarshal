@@ -1,3 +1,4 @@
+include build_support/_build_backend.py
 include AGENTS.md .mcp.json
 include INSTALL.md CONFIGURATION.md UPGRADE.md UNINSTALL.md SECURITY.md CONTRIBUTING.md CHANGELOG.md
 recursive-include .codex-plugin *.json
@@ -16,3 +17,6 @@ prune evals/results
 prune packaging/chatgpt-business
 prune site
 global-exclude __pycache__ *.pyc *.env *.pem *.key *.db *.sqlite*
+
+include THIRD-PARTY-NOTICES.txt
+include packaging/bootstrap/manifest.json packaging/bootstrap/installer-1.1.0-py3-none-any.whl

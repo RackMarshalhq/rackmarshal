@@ -1,47 +1,27 @@
 # Upgrading RackMarshal
 
-The current installer is designed to be safely rerun against an existing RackMarshal installation.
+**RackMarshal 1.3 has no in-place upgrade.** The 1.3 installer installs fresh only and refuses to run when any RackMarshal directory, service account or systemd unit already exists. Do not delete preserved state to get around that check.
 
-## Before upgrading
+## Moving from 1.0.0 or 1.1.0 RC1
 
-Back up at least:
+Install 1.3 on a new machine or container, set up the configuration and credentials again, and record baselines (see [CONFIGURATION.md](CONFIGURATION.md)). A new installation starts with a new history. Leave the old installation in place and running until you are satisfied with the new one; the 1.3 installer will not run on a machine that has RackMarshal on it.
 
-```text
-/etc/rackmarshal/
-/var/lib/rackmarshal/state.db
-```
+## Checking a future upgrade (read-only)
 
-If you keep additional site-specific keys, certificates, catalogs, or credential files elsewhere, back those up according to your own configuration.
+`rackmarshal upgrade-plan --wheel rackmarshal-<version>-py3-none-any.whl --sums SHA256SUMS` shows whether a newer 1.3.x release could be applied safely. It also accepts `--sha256 <checksum>` for a checksum you copied from a different place than the download. It checks that the installed files still match the installed release (a hand patch is named), that the new file matches its checksum, that both versions are 1.3.x, and whether the database would need changing. If the new release adds database changes, it also rehearses them on a private copy of your database and checks that every table, column and row you had is kept. It changes nothing; applying is done by `rackmarshal upgrade`.
 
-## Upgrade procedure
+## `rackmarshal upgrade` (plan only in 1.3.0)
 
-Extract the new RackMarshal release bundle and run its installer using the wheel from that same release:
+`rackmarshal upgrade --bundle <extracted new installer> --wheel-sha256 <checksum> --previous-wheel <installed release wheel> --previous-sha256 <checksum>` runs the checks above against the wheel in the bundle and tells you whether that upgrade could be applied. It changes nothing.
 
-```bash
-sudo ./scripts/install.sh \
-  --wheel ./rackmarshal-VERSION-py3-none-any.whl
-```
+**In 1.3.0 the apply step is switched off.** `rackmarshal upgrade --apply` is refused with an explanation before anything is read or run, because 1.3.0 installs fresh only. A later release may switch it on once it has been qualified; its release notes will say so.
 
-The installer force-reinstalls the Python package into the existing RackMarshal virtual environment, preserves an existing `rackmarshal.conf`, applies pending database migrations, refreshes the supplied systemd units, and starts/verifies the base services.
+## Why there is no in-place upgrade
 
-## Database migrations
+RackMarshal 1.0.0 and 1.1.0 RC1 can record a pool that is online but reports permanent data errors as a counter change that opens no incident, and can close an open incident for that pool as recovered. They also record a missing error count as zero. Equal database schemas do not make it safe to carry that history forward unchanged, so the 1.3 tooling does not accept stable 1.0.0 as a starting point.
 
-RackMarshal records applied schema migrations. Already-applied migrations are not reapplied during a normal upgrade.
+If you run 1.0.0 or 1.1.0 RC1 today, check `zpool status -v` by hand for permanent errors until you have moved to 1.3.
 
-Do not manually edit the migration ledger or alter an existing migration file in a deployed release.
+## The lifecycle script in the bundle
 
-## After upgrading
-
-Verify the status service and notification timer, then check the health endpoint. Review the changelog and configuration documentation for any newly introduced site settings before enabling affected collectors.
-
-## Upgrade validation
-
-Before an upgrade, run `rackmarshal validate-config`. The installer preserves site configuration, applies only pending migrations, and refreshes systemd units. After upgrading, run `rackmarshal diagnostic` and verify `/health`. If an upgrade fails before completion, retain the pre-upgrade configuration/database backup and do not manually edit the migration ledger.
-
-## Release-candidate rollback
-
-Test upgrades on a disposable host first. Quiesce the status service and all enabled domain/notification timers and wait for in-flight jobs before taking a consistent SQLite backup. Retain the exact previous installer/wheel, configuration, database backup, and systemd units/drop-ins. Record hashes and permissions.
-
-For an unsuccessful upgrade with no accepted intervening writes, keep workloads stopped, reinstall the previous wheel, restore the saved configuration and units (remove candidate-only drop-ins), run daemon-reload, and verify the prior version and health before restoring the prior timer/service state. Restore the pre-upgrade database only when needed for schema rollback, and only while all writers are stopped; this deliberately loses post-backup records. For a successful upgrade with later observations, prefer compatible code rollback that preserves history. Never erase production history merely to undo an incident or baseline decision.
-
-The 1.1.0rc1 candidate retains the 1.0.0 migration set. Exact artifact install/upgrade/rollback qualification is recorded separately from this procedure. The base installer is not an automatic transactional rollback manager.
+The installer bundle contains `scripts/lifecycle.py`. It is internal qualification tooling for 1.3.x to 1.3.y changes: the predecessor wheel must be supplied with its checksum (`--previous-sha256`), and releases that change units, rewrite earlier database changes or use custom layouts are refused. It has not been qualified on a real machine, is not an upgrade or rollback path for any release, and the install instructions do not use it. See [Private lifecycle qualification](docs/development/PRIVATE_LIFECYCLE_QUALIFICATION.md) if you want the details.

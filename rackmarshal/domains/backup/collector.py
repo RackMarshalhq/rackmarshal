@@ -4,7 +4,7 @@ import json
 import subprocess
 import ssl
 import urllib.error
-import urllib.request
+from rackmarshal import http
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -37,6 +37,11 @@ class CollectionError(Exception):
     pass
 
 
+
+from rackmarshal.domains.backup.secondary_monitor import (
+    collect_secondary,
+    configured_store,
+)
 
 # --- STEP3_PBS_STORE_PROBE begin ---
 def _backup_conf(key: str, default: str = "") -> str:
@@ -153,18 +158,18 @@ def api_get(
 ):
     url = base_url.rstrip('/') + endpoint
 
-    request = urllib.request.Request(
-        url,
-        headers=headers,
-        method='GET',
-    )
-
-    context = ssl.create_default_context(
-        cafile=cafile
-    )
-
     try:
-        with urllib.request.urlopen(
+        request = http.Request(
+            url,
+            headers=headers,
+            method='GET',
+        )
+
+        context = ssl.create_default_context(
+            cafile=cafile
+        )
+
+        with http.urlopen(
             request,
             context=context,
             timeout=20,
@@ -648,6 +653,13 @@ def main():
                 targets,
         }
 
+
+        # Optional second datastore check; off unless BACKUP_SECONDARY_STORE is set.
+        secondary_store = configured_store()
+        if secondary_store:
+            observation['secondary_pbs'] = collect_secondary(
+                pbs_get, pbs, secondary_store
+            )
 
         # --- STEP3_PBS_STORE_PROBE attach ---
         if backup_ssh_configured():

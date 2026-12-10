@@ -5,8 +5,10 @@ import datetime
 import json
 import sqlite3
 import subprocess
+from rackmarshal.process import run as run_process, CREDENTIAL_TIMEOUT_SECONDS
 import urllib.error
-import urllib.request
+from rackmarshal import http
+from rackmarshal.notifications import plain_language
 
 from rackmarshal.core.config import (
     ha_credential_file,
@@ -38,11 +40,15 @@ set -a
 printf '%s\0%s' "$HA_URL" "$HA_TOKEN"
 '''
 
-    result = subprocess.run(
-        ["bash", "-c", command, "_", path],
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-    )
+    try:
+        result = run_process(
+            ["bash", "-c", command, "_", path],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            timeout=CREDENTIAL_TIMEOUT_SECONDS,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise DeliveryError("local command timed out; stage incomplete") from None
 
     if result.returncode != 0:
         raise DeliveryError(
@@ -95,7 +101,9 @@ def deterministic_opened(packet):
     if count is not None:
         lines.append(f"Occurrence count: {count}.")
 
-    return " ".join(lines)
+    return plain_language.opened_text(
+        packet.get("source_domain"), incident, " ".join(lines)
+    )
 
 
 def deterministic_recovery(packet):
@@ -123,7 +131,9 @@ def deterministic_recovery(packet):
     if recovered_at:
         text += f" Recovered at {recovered_at}."
 
-    return text
+    return plain_language.recovery_text(
+        packet.get("source_domain"), incident, text
+    )
 
 
 
@@ -307,18 +317,18 @@ def send_ha(
         "notification_id": notification_id,
     }
 
-    request = urllib.request.Request(
-        url,
-        data=json.dumps(payload).encode("utf-8"),
-        method="POST",
-        headers={
-            "Authorization": f"Bearer {token}",
-            "Content-Type": "application/json",
-        },
-    )
-
     try:
-        with urllib.request.urlopen(
+        request = http.Request(
+            url,
+            data=json.dumps(payload).encode("utf-8"),
+            method="POST",
+            headers={
+                "Authorization": f"Bearer {token}",
+                "Content-Type": "application/json",
+            },
+        )
+
+        with http.urlopen(
             request,
             timeout=10,
         ) as response:

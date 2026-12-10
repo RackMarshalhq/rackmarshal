@@ -4,6 +4,7 @@ import fcntl
 import json
 import sqlite3
 import subprocess
+from rackmarshal.process import run as run_process, stage_timeout
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
@@ -70,12 +71,16 @@ def emit(value):
 
 
 def run_json(command, *, stdin_text=None):
-    result = subprocess.run(
-        command,
-        input=stdin_text,
-        text=True,
-        capture_output=True,
-    )
+    try:
+        result = run_process(
+            command,
+            input=stdin_text,
+            text=True,
+            capture_output=True,
+            timeout=stage_timeout(),
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise RuntimeError("local command timed out; stage incomplete") from None
 
     if result.returncode != 0:
         stderr = result.stderr.strip()
@@ -109,13 +114,17 @@ def run_json(command, *, stdin_text=None):
 
 def process_hardware_incidents_ledger():
     """Step D: mirror temperature events into hardware_events/incidents."""
-    result = subprocess.run(
-        PROCESS_HARDWARE_INCIDENTS,
-        text=True,
-        cwd=str(_ROOT),
-        check=False,
-        capture_output=True,
-    )
+    try:
+        result = run_process(
+            PROCESS_HARDWARE_INCIDENTS,
+            text=True,
+            cwd=str(_ROOT),
+            check=False,
+            capture_output=True,
+            timeout=stage_timeout(),
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise RuntimeError("local command timed out; stage incomplete") from None
     text = (result.stdout or "").strip()
     if text:
         print(text)
@@ -128,13 +137,18 @@ def process_hardware_incidents_ledger():
             f"process_hardware_incidents failed rc={result.returncode}"
         )
     try:
-        start = text.find("{")
-        end = text.rfind("}")
-        if start >= 0 and end > start:
-            return json.loads(text[start : end + 1])
-    except Exception:
-        pass
-    return {"status": "OK", "note": "no_json"}
+        data = json.loads(text)
+    except json.JSONDecodeError as exc:
+        raise RuntimeError("hardware incident processor returned invalid JSON") from exc
+    if not isinstance(data, dict):
+        raise RuntimeError("hardware incident processor must return a JSON object")
+    if data.get("status") != "OK" or data.get("consumer") != "hardware_incident_processor":
+        raise RuntimeError("hardware incident processor result is unsuccessful or unrecognized")
+    for field in ("opened", "escalated", "recovered", "processed", "open_incidents"):
+        value = data.get(field)
+        if type(value) is not int or value < 0:
+            raise RuntimeError(f"hardware incident processor returned invalid {field} count")
+    return data
 
 
 def enqueue_notifications():
@@ -196,13 +210,17 @@ def deliver_notifications():
 
 
 def collect():
-    result = subprocess.run(
-        COLLECTOR,
-        text=True,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        check=False,
-    )
+    try:
+        result = run_process(
+            COLLECTOR,
+            text=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            check=False,
+            timeout=stage_timeout(),
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise RuntimeError("local command timed out; stage incomplete") from None
 
     if result.returncode != 0:
         raise RuntimeError(
