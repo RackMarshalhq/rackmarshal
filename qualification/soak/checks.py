@@ -86,6 +86,21 @@ def status_api(get=http_get):
     return {"result": "PASS", "paths": seen}
 
 
+def domain_freshness(domains, get=http_get):
+    """Routine use only: every named monitoring domain still reports fresh data (freshness OK)."""
+    code, body = get("/v1/domains")
+    require(code == 200 and isinstance(body, dict) and isinstance(body.get("data"), list), "/v1/domains returned %s" % code)
+    reported = {item.get("domain"): item for item in body["data"] if isinstance(item, dict)}
+    seen = {}
+    for domain in domains:
+        item = reported.get(domain)
+        require(item is not None, "domain %s is not reported" % domain)
+        freshness = item.get("freshness") or {}
+        require(freshness.get("state") == "OK", "domain %s is not fresh (%s)" % (domain, freshness.get("state")))
+        seen[domain] = {"last_observation": item.get("last_observation"), "age_seconds": freshness.get("age_seconds")}
+    return {"result": "PASS", "domains": seen}
+
+
 def database(path, expected_migrations):
     uri = "file:%s?mode=ro" % path
     with closing(sqlite3.connect(uri, uri=True, timeout=10)) as connection:

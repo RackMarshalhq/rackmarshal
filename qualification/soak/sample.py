@@ -17,6 +17,11 @@ from common import load, require, save, sha256
 
 CHECKS = ("installed_files", "units", "status_api", "database", "snapshots",
           "journal_errors", "resources", "fixture_cycles")
+ROUTINE_CHECK = "domain_freshness"  # added only when the soak watches routine use of real systems
+
+
+def expected_checks(config):
+    return CHECKS + (ROUTINE_CHECK,) if config.get("routine_domains") else CHECKS
 DEADLINE_SECONDS = 110
 
 
@@ -33,10 +38,13 @@ def run_checks(config, out, since):
         "resources": lambda: checks.resources(Path(config["state_db"]).parent),
         "fixture_cycles": lambda: _fixture(venv, site, out),
     }
-    require(tuple(results) == CHECKS, "check list differs from CHECKS")
+    if config.get("routine_domains"):
+        results[ROUTINE_CHECK] = lambda: checks.domain_freshness(config["routine_domains"])
+    names = expected_checks(config)
+    require(tuple(results) == names, "check list differs from the expected checks")
     summary = {}
     failure = None
-    for name in CHECKS:
+    for name in names:
         try:
             body = results[name]()
         except Exception as error:  # record every failure, then stop after the loop

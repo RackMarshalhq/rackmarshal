@@ -24,7 +24,7 @@ The privacy scanner limits each expanded member and XZ dictionary to 64 MiB, tot
 
 ## Making the receipts
 
-`scripts/make-qualification-receipts.py` writes the evidence folder. `window` turns a finished soak folder (copied from `/var/lib/rackmarshal-soak`) into an `installer_soak_24h` or `synthetic_72h` receipt after re-checking its whole receipt chain and window length; `gate` writes a PASS receipt with a note for a check recorded elsewhere (`tests`, `lifecycle`, `privacy_review`, `dependency_review`, `activation_<mode>`); `record` collects them into `release.json`, marking named gates PENDING. Every receipt is bound to the commit and to the release files listed in `sha256sum dist/*` output. Receipts leave out the soak's host name and machine details. It does not yet make a `production_routine_72h` receipt.
+`scripts/make-qualification-receipts.py` writes the evidence folder. `window` turns a finished soak folder (copied from `/var/lib/rackmarshal-soak`) into an `installer_soak_24h` or `synthetic_72h` receipt (synthetic soak) or a `production_routine_72h` receipt (routine-use soak, see SOAK.md) after re-checking its whole receipt chain, window length and kind of soak; `gate` writes a PASS receipt with a note for a check recorded elsewhere (`tests`, `lifecycle`, `privacy_review`, `dependency_review`, `activation_<mode>`); `record` collects them into `release.json`, marking named gates PENDING. Every receipt is bound to the commit and to the release files listed in `sha256sum dist/*` output. Receipts leave out the soak's host name and machine details.
 
 ## Uploading the evidence
 

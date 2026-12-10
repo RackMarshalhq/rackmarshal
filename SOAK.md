@@ -67,6 +67,24 @@ enabled at boot: if the machine reboots, the soak stops, because a reboot would 
 
 Never restart, resize, snapshot-restore or reboot the container while the soak runs.
 
+## Routine use of real systems (final releases)
+
+A final release also needs 72 hours of routine use against your real systems. Run the same kit on a
+**separate new container** that collects from your real systems with the domains you use. Never run
+it on your production installation. Add `--routine-use` with the domains to watch, for example:
+
+    python3 -I -B launch.py --target-hostname "$(hostname)" --source-commit <commit> \
+        --window-hours 72 --routine-use PVE,ZFS,HA
+
+Every sample then also checks that each named domain still reports fresh data (`/v1/domains`
+freshness `OK`). The usual one-retry rule applies, adjusted for real systems: when a sample fails,
+the retry waits 30 seconds and its log check only looks at errors logged after the failed attempt, so
+a passing blip (one error, then healthy again) is judged once. The failed attempt is still kept under
+`glitches/` and counted in the receipt. A sample that fails again, a third glitch in the window, or a
+problem that does not clear (such as a wrong credential) still stops the run, and a new run is needed.
+`scripts/make-qualification-receipts.py window --gate production_routine_72h` accepts only such a soak,
+and refuses it if a domain showed the same observation in every sample.
+
 ## Read the result
 
 Everything is under `/var/lib/rackmarshal-soak`:
@@ -77,7 +95,8 @@ Everything is under `/var/lib/rackmarshal-soak`:
   under `samples/` and `glitches/`; nothing is deleted.
 * Neither exists: it is still running. Do not read elapsed time as a pass.
 
-One failed sample is quarantined under `glitches/` and retried once. A second failure of the same
+One failed sample is quarantined under `glitches/` and retried once (after 30 seconds in a
+routine-use soak, see above). A second failure of the same
 sample, or a third glitch in the window, stops the soak. If a stop happens, make a new container;
 a stopped soak is never resumed or reset.
 

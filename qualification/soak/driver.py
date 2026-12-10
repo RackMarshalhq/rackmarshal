@@ -4,6 +4,8 @@ Rules (kept from the first qualification harness):
   * each receipt names the hash of the one before it, so a gap or edit is visible;
   * one failed sample is quarantined under glitches/ and retried once; at most
     MAX_GLITCHES in a window; a second failure of the same sample stops the run;
+  * in a routine-use soak the retry waits RETRY_WAIT_SECONDS and its log check starts after the
+    failed attempt, so an error logged during a passing blip (kept under glitches/) is not seen twice;
   * any stop writes STOP.json, which permanently refuses further samples;
   * the window completes (COMPLETE.json) only after the chosen window (24 or 72 hours,
     fixed at launch in config.json) AND that window's minimum number of samples.
@@ -28,11 +30,24 @@ HOUR_NS = 3600 * 10**9
 WINDOWS = {24: 280, 72: 840}
 MAX_GLITCHES = 2
 MAX_GAP_SECONDS = 420
+RETRY_WAIT_SECONDS = 30  # routine-use soaks only; synthetic soaks retry at once, as before
 PERSIST_MAX_NS = 270 * 10**9
 SAMPLER_TIMEOUT_SECONDS = 125
 LOG_TAIL = 4000
 CHECKS = ("installed_files", "units", "status_api", "database", "snapshots",
           "journal_errors", "resources", "fixture_cycles")
+ROUTINE_CHECK = "domain_freshness"
+
+
+def expected_checks(config):
+    """A routine-use soak (real systems, named domains) adds one check; a synthetic soak does not."""
+    return CHECKS + (ROUTINE_CHECK,) if config.get("routine_domains") else CHECKS
+
+
+def scope(config):
+    if config.get("routine_domains"):
+        return "routine use of real systems; domains: %s" % ", ".join(config["routine_domains"])
+    return "disposable container; synthetic data only"
 
 
 def window(config):
@@ -67,7 +82,7 @@ def validate_chain(work, config):
                 and row["result"] == "PASS", "receipt chain/failure")
         require(row["source_commit"] == config["source_commit"] and row["boot_id"] == config["boot_id"],
                 "receipt binding")
-        require(set(row["checks"]) == set(CHECKS) and all(v["result"] == "PASS" for v in row["checks"].values()),
+        require(set(row["checks"]) == set(expected_checks(config)) and all(v["result"] == "PASS" for v in row["checks"].values()),
                 "checks missing or failed")
         check_interval(row["start"], row["finish"])
         require(row["finish"]["monotonic_ns"] - row["start"]["monotonic_ns"] <= PERSIST_MAX_NS, "sample too long")
@@ -136,8 +151,12 @@ def run_sampler(kit, work, out, since):
     return code
 
 
-def sample_with_retry(work, index, out, source_commit, run_once):
-    """Quarantine (never delete) one failed attempt and retry once. Returns the attempt count."""
+def sample_with_retry(work, index, out, source_commit, run_once, routine=False):
+    """Quarantine (never delete) one failed attempt and retry once. Returns the attempt count.
+
+    routine: wait RETRY_WAIT_SECONDS before the retry and give it a log window that starts after
+    the failed attempt (run_once(out, since=...)), so a passing error is judged once, not twice.
+    """
     code = run_once(out)
     if code == 0:
         return 1
@@ -150,9 +169,17 @@ def sample_with_retry(work, index, out, source_commit, run_once):
     if (out / "checks").exists():
         os.rename(out / "checks", target / "checks")
     os.rename(out / "sampler.log", target / "sampler.log")
-    save(target / "GLITCH.json", {"index": index, "attempt": 1, "rc": code, "at": clock(),
-                                  "log_tail": tail, "source_commit": source_commit})
-    code = run_once(out)
+    failed_at = clock()
+    # Rounded up to the next whole second: journalctl's --since includes the second it names.
+    retry_since = journal_since(-(-failed_at["utc_ns"] // 10**9) * 10**9) if routine else None
+    save(target / "GLITCH.json", {"index": index, "attempt": 1, "rc": code, "at": failed_at,
+                                  "log_tail": tail, "source_commit": source_commit,
+                                  **({"retry_journal_since": retry_since} if routine else {})})
+    if routine:
+        time.sleep(RETRY_WAIT_SECONDS)
+        code = run_once(out, since=retry_since)
+    else:
+        code = run_once(out)
     require(code == 0, "sampler failed twice (rc=%r)" % (code,))
     return 2
 
@@ -178,11 +205,13 @@ def take_sample(work, kit, run_once=None):
                                "previous_sha256": head, "boot_id": boot})
     since = journal_since(rows[-1]["start"]["utc_ns"] if rows else config["launched_utc_ns"])
     if run_once is None:
-        def run_once(path):
+        def run_once(path, since=since):
             return run_sampler(kit, work, path, since)
-    attempts = sample_with_retry(work, index, out, config["source_commit"], run_once)
+    attempts = sample_with_retry(work, index, out, config["source_commit"], run_once,
+                                 routine=bool(config.get("routine_domains")))
     summary = load(out / "checks" / "SAMPLE.json")
-    require(summary["result"] == "CHECKS_PASS" and set(summary["checks"]) == set(CHECKS), "sample result")
+    require(summary["result"] == "CHECKS_PASS" and set(summary["checks"]) == set(expected_checks(config)),
+            "sample result")
     require(Path("/proc/sys/kernel/random/boot_id").read_text().strip() == boot, "boot changed during sample")
     finish = clock()
     check_interval(start, finish)
@@ -194,7 +223,7 @@ def take_sample(work, kit, run_once=None):
               for name, value in summary["checks"].items()}
     row = {"index": index, "result": "PASS", "source_commit": config["source_commit"], "boot_id": boot,
            "start": start, "finish": finish, "previous_sha256": head, "checks": checks, "attempts": attempts,
-           "evidence": evidence, "scope": "disposable container; synthetic data only"}
+           "evidence": evidence, "scope": scope(config)}
     save(work / "receipts" / ("%08d.json" % index), row)
     if index == 0:
         save(work / "START.json", {"start": start, "receipt_sha256": sha256(canonical(row)),
