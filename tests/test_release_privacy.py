@@ -190,3 +190,9 @@ class ReleasePrivacyTests(unittest.TestCase):
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn('unreadable archive', result.stdout)
                 self.assertNotIn('Traceback', result.stderr)
+
+    def test_installer_wheel_passes_without_certificate_exceptions(self):
+        wheel = SCRIPT.parents[1] / 'packaging/bootstrap/installer-1.1.0-py3-none-any.whl'
+        self.assertEqual(self.check({'vendor.whl':wheel.read_bytes()}).returncode, 0)
+        self.assertNotEqual(self.check({'pip/_vendor/certifi/cacert.pem':b'public certificate fixture'}).returncode, 0)
+        self.assertNotEqual(self.check({'vendor.whl':wheel.read_bytes(), 'secret.txt':'ghp_'+'a'*36}).returncode, 0)

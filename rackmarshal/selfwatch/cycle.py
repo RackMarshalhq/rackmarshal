@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import sqlite3
 import subprocess
+from rackmarshal.process import run as run_process, stage_timeout
 import sys
 from datetime import datetime, timezone
 
@@ -26,6 +27,7 @@ from rackmarshal.api.status import (
     build_freshness,
     build_self_watch_notifications,
     build_self_watch_units,
+    enabled_status_domains,
     connect_db,
     latest_generic_observation,
     latest_hardware_observation,
@@ -61,11 +63,15 @@ def utc_now():
 
 
 def run_json(command):
-    result = subprocess.run(
-        command,
-        text=True,
-        capture_output=True,
-    )
+    try:
+        result = run_process(
+            command,
+            text=True,
+            capture_output=True,
+            timeout=stage_timeout(),
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise CycleError("local command timed out; stage incomplete") from None
     if result.returncode != 0:
         detail = (result.stderr or result.stdout or "").strip()
         raise CycleError(
@@ -125,8 +131,9 @@ def collect_signals():
             for row in cycle_health_rows
         }
 
-    freshness = build_freshness(observations)
-    units = build_self_watch_units()
+    watched = enabled_status_domains()
+    freshness = build_freshness(observations, domains=watched)
+    units = build_self_watch_units(watched)
     return freshness, units, notifications, cycle_health
 
 

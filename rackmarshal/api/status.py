@@ -8,6 +8,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
 
 from rackmarshal.api.v1 import route as route_v1
+from rackmarshal.domains.zfs.integrity import integrity_state
 from rackmarshal.ui.incidents import render_incident_page
 from rackmarshal.ui.dashboard import render_incident_index
 
@@ -38,6 +39,29 @@ LISTEN_PORT = require_int(
 
 
 # --- STEP3_PBS_STORE_STATUS begin ---
+def _pbs_section_errors(probe):
+    """Accept bounded diagnostic vocabulary without exposing worker details."""
+    if "section_errors" not in probe:
+        return None  # Preserve the legacy summary shape.
+    raw = probe["section_errors"]
+    sections = {"primary", "secondary", "timemachine", "phones", "messages",
+                "host_verify", "pbs_native_verify", "rsync_filebackups"}
+    reasons = {"state_directory_unavailable", "deadline_exceeded", "worker_busy",
+               "lock_unavailable", "worker_start_failed", "worker_io_failed",
+               "worker_output_limit", "worker_failed", "parent_interrupted"}
+    if not isinstance(raw, dict) or not raw.keys() <= sections:
+        raise ValueError("invalid section diagnostics")
+    sanitized = {}
+    for section, item in raw.items():
+        if (not isinstance(item, dict) or item.get("state") != "UNKNOWN"
+                or not isinstance(item.get("reason"), str) or not item["reason"]):
+            raise ValueError("invalid section diagnostic")
+        reason = item["reason"]
+        sanitized[section] = {"state": "UNKNOWN",
+                              "reason": reason if reason in reasons else "section_unavailable"}
+    return sanitized
+
+
 def pbs_store_summary(payload):
     """Build /status BACKUP.pbs_store from observation payload dict."""
     if not isinstance(payload, dict):
@@ -50,6 +74,13 @@ def pbs_store_summary(payload):
             "policy": "alert_only_when_primary_stale",
             "error": probe.get("_error"),
         }
+    section_errors = _pbs_section_errors(probe)
+    failed = section_errors or {}
+    # Do not derive a measurement from failed-section placeholders or stale data.
+    # Work on a shallow copy; the stored observation remains untouched.
+    probe = dict(probe)
+    for section in failed:
+        probe[section] = {}
     primary = probe.get("primary") or {}
     secondary = probe.get("secondary") or {}
     ages = [
@@ -67,11 +98,12 @@ def pbs_store_summary(payload):
             "used": entry.get("used"),
             "exists": entry.get("exists"),
         }
-    return {
+    summary = {
         "policy": "alert_only_when_primary_stale",
-        "primary_count": len(primary),
-        "secondary_count": len(secondary),
-        "missing_on_secondary": list(probe.get("missing_on_secondary") or []),
+        "primary_count": None if "primary" in failed else len(primary),
+        "secondary_count": None if "secondary" in failed else len(secondary),
+        "missing_on_secondary": (None if {"primary", "secondary"} & failed.keys()
+                                 else list(probe.get("missing_on_secondary") or [])),
         "max_secondary_age_hours": max(ages) if ages else None,
         "observed_at": probe.get("observed_at"),
         "timemachine": tm_out,
@@ -102,6 +134,29 @@ def pbs_store_summary(payload):
             "alert_on_empty_children": False,
         },
     }
+
+    if section_errors is not None:
+        summary["section_errors"] = section_errors
+    return summary
+
+
+def attach_backup_summary(domain, payload):
+    """Expose derivation failure without publishing raw payloads/exceptions."""
+    try:
+        summary = pbs_store_summary(payload) if payload else None
+    except Exception:
+        domain["pbs_store"] = {
+            "error": "Backup summary could not be derived from recorded evidence.",
+            "code": "BACKUP_SUMMARY_UNAVAILABLE",
+            "evidence_state": "UNKNOWN",
+        }
+        return
+    if summary is None:
+        return
+    domain["pbs_store"] = summary
+    for key in ("timemachine", "phones", "messages", "host_verify", "rsync_filebackups"):
+        if isinstance(summary.get(key), dict):
+            domain[key] = summary[key]
 
 
 def load_backup_payload_json(conn):
@@ -159,6 +214,49 @@ def latest_generic_observation(conn, collector):
     ).fetchone()
 
     return dict(row) if row else None
+
+
+def zfs_integrity_summary(conn):
+    """Report recorded data integrity separately from incident/availability state."""
+    row = conn.execute(
+        "SELECT id, observed_at, payload_json FROM zfs_observations ORDER BY id DESC LIMIT 1"
+    ).fetchone()
+    summary = {"state": "UNKNOWN", "pools": [], "authority": "DERIVED",
+               "observation_id": row["id"] if row else None,
+               "observed_at": row["observed_at"] if row else None}
+    if row is None:
+        return summary
+    try:
+        payload = json.loads(row["payload_json"])
+    except (TypeError, ValueError):
+        return summary
+    pools = payload.get("pools") if isinstance(payload, dict) else None
+    if not isinstance(pools, list) or not pools:
+        return summary
+    states = []
+    names = set()
+    for pool in pools:
+        if not isinstance(pool, dict):
+            states.append("UNKNOWN")
+            continue
+        name = pool.get("name")
+        if not isinstance(name, str) or not name or name in names:
+            states.append("UNKNOWN")
+        if isinstance(name, str):
+            names.add(name)
+        count = pool.get("error_count")
+        state = integrity_state(count)
+        states.append(state)
+        availability = pool.get("state")
+        summary["pools"].append({
+            "pool_name": name if isinstance(name, str) else None,
+            "availability_state": availability if isinstance(availability, str) and availability else "UNKNOWN",
+            "integrity_state": state,
+            "permanent_error_count": count if state != "UNKNOWN" else None,
+        })
+    summary["state"] = ("PROBLEM" if "PROBLEM" in states else
+                        "UNKNOWN" if "UNKNOWN" in states else "CLEAN")
+    return summary
 
 
 def latest_zfs_observation(conn):
@@ -478,9 +576,19 @@ def parse_observed_at(value):
         return None
 
 
-def load_stale_after_seconds():
+def load_stale_after_seconds(diagnostics=None):
     """Read stale_after_seconds from domains/*/plugin.toml (defaults 900)."""
     thresholds = {domain: 900 for domain in STATUS_DOMAINS}
+    diagnostics = diagnostics if diagnostics is not None else {}
+
+    def invalid(domain, code):
+        if domain:
+            diagnostics[domain] = {
+                "status": "ERROR", "code": code,
+                "fallback_seconds": 900,
+                "fallback_used_for_classification": False,
+            }
+
     root = domains_dir(CONFIG)
     try:
         import tomllib
@@ -493,34 +601,53 @@ def load_stale_after_seconds():
     for path in sorted(root.glob("*/plugin.toml")):
         try:
             data = tomllib.loads(path.read_text(encoding="utf-8"))
-        except Exception:
+        except (OSError, UnicodeError, ValueError):
+            invalid(_PLUGIN_DOMAIN_KEYS.get(path.parent.name.lower()), "PLUGIN_METADATA_UNREADABLE")
+            continue
+        parent_domain = _PLUGIN_DOMAIN_KEYS.get(path.parent.name.lower())
+        if parent_domain and "id" in data and (
+            not isinstance(data["id"], str) or data["id"].lower() != path.parent.name.lower()
+        ):
+            invalid(parent_domain, "INVALID_FRESHNESS_POLICY")
             continue
         plugin_id = str(data.get("id") or path.parent.name).lower()
         domain = _PLUGIN_DOMAIN_KEYS.get(plugin_id)
         if not domain:
             continue
-        status = data.get("status") or {}
+        status = data.get("status", {})
+        if not isinstance(status, dict):
+            invalid(domain, "INVALID_FRESHNESS_POLICY")
+            continue
         raw = status.get("stale_after_seconds")
         if raw is None:
             continue
         try:
-            thresholds[domain] = int(raw)
+            if type(raw) not in (int, str):
+                raise ValueError("threshold must be an integer")
+            threshold = int(raw)
+            if threshold <= 0:
+                raise ValueError("threshold must be positive")
+            thresholds[domain] = threshold
         except (TypeError, ValueError):
-            continue
+            invalid(domain, "INVALID_FRESHNESS_POLICY")
     return thresholds
 
 
-def build_freshness(observations, now=None):
-    """Phase 3 Step 4.2: read-only observation freshness for self_watch."""
+def build_freshness(observations, now=None, domains=None):
+    """Phase 3 Step 4.2: read-only observation freshness for self_watch.
+
+    domains: restrict to these domains (default: all of STATUS_DOMAINS).
+    """
     if now is None:
         now = datetime.now(timezone.utc)
     elif now.tzinfo is None:
         now = now.replace(tzinfo=timezone.utc)
 
-    thresholds = load_stale_after_seconds()
+    diagnostics = {}
+    thresholds = load_stale_after_seconds(diagnostics)
     freshness = {}
 
-    for domain in STATUS_DOMAINS:
+    for domain in (STATUS_DOMAINS if domains is None else domains):
         obs = observations.get(domain)
         stale_after = thresholds.get(domain, 900)
         if not obs or not obs.get("observed_at"):
@@ -554,27 +681,50 @@ def build_freshness(observations, now=None):
             "observed_at": obs.get("observed_at"),
         }
 
+    for domain, diagnostic in diagnostics.items():
+        # Missing policy cannot establish freshness or clear an existing
+        # freshness signal. Keep timestamp/age facts, not a fallback OK claim.
+        freshness[domain].update({
+            "state": "MISSING", "stale_after_seconds": None,
+            "reason": "FRESHNESS_POLICY_UNAVAILABLE",
+            "threshold_configuration": diagnostic,
+        })
     return freshness
 
 
 NOTIFY_PENDING_MAX_AGE_SECONDS = 900
 
-SELF_WATCH_UNITS = (
-    "rackmarshal-status-api.service",
-    "rackmarshal-pve-cycle.timer",
-    "rackmarshal-pve-cycle.service",
-    "rackmarshal-zfs-cycle.timer",
-    "rackmarshal-zfs-cycle.service",
-    "rackmarshal-ha-cycle.timer",
-    "rackmarshal-ha-cycle.service",
-    "rackmarshal-backup-cycle.timer",
-    "rackmarshal-backup-cycle.service",
-    "rackmarshal-hardware-cycle.timer",
-    "rackmarshal-hardware-cycle.service",
-    "rackmarshal-self-watch-cycle.timer",
-    "rackmarshal-mount-cycle.timer",
-    "rackmarshal-mount-cycle.service",
-)
+STATUS_UNIT = "rackmarshal-status.service"
+SELF_WATCH_TIMER = "rackmarshal-self-watch.timer"
+# Names used before 1.3. Still recognised so older databases and tools keep working.
+LEGACY_STATUS_UNITS = ("rackmarshal-status-api.service",)
+
+
+def enabled_status_domains(config=None):
+    """Domains that are switched on in ENABLED_DOMAINS (STATUS_DOMAINS order).
+
+    A configuration without the key at all is an older layout and watches every domain;
+    a key that is present (even empty) names exactly the domains to watch.
+    """
+    raw = (CONFIG if config is None else config).get("ENABLED_DOMAINS")
+    if raw is None:
+        return STATUS_DOMAINS
+    wanted = {part.strip().upper() for part in str(raw).split(",") if part.strip()}
+    return tuple(domain for domain in STATUS_DOMAINS if domain in wanted)
+
+
+def self_watch_unit_names(domains=None, exists=None):
+    """Units whose state self-watch reports, for the installed 1.3 layout."""
+    domains = enabled_status_domains() if domains is None else domains
+    exists = unit_exists if exists is None else exists
+    names = [STATUS_UNIT]
+    for domain in domains:
+        key = domain.lower()
+        names.append("rackmarshal-domain@%s.timer" % key)
+        names.append("rackmarshal-domain@%s.service" % key)
+    if exists(SELF_WATCH_TIMER):
+        names.append(SELF_WATCH_TIMER)
+    return tuple(names)
 
 
 def unit_active_state(unit_name):
@@ -603,8 +753,20 @@ def unit_active_state(unit_name):
     return value
 
 
-def build_self_watch_units():
-    return {name: unit_active_state(name) for name in SELF_WATCH_UNITS}
+def unit_exists(unit_name):
+    """True when systemd has a unit file for this name (read-only)."""
+    try:
+        result = subprocess.run(
+            ["systemctl", "show", unit_name, "-p", "LoadState", "--value"],
+            check=False, capture_output=True, text=True, timeout=5,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return (result.stdout or "").strip() == "loaded"
+
+
+def build_self_watch_units(domains=None):
+    return {name: unit_active_state(name) for name in self_watch_unit_names(domains)}
 
 
 def build_self_watch_notifications(conn, now=None):
@@ -664,9 +826,9 @@ def self_watch_status_from_parts(freshness, units, notifications):
     if "MISSING" in states or "STALE" in states:
         return "DEGRADED"
 
-    status_api = units.get("rackmarshal-status-api.service")
-    if status_api not in (None, "active"):
-        return "CRITICAL"
+    for status_name in (STATUS_UNIT,) + LEGACY_STATUS_UNITS:
+        if units.get(status_name) not in (None, "active"):
+            return "CRITICAL"
 
     for name, state in units.items():
         if state == "failed":
@@ -783,6 +945,7 @@ def build_status():
         }
 
         backup_payload = load_backup_payload_json(conn)
+        zfs_integrity = zfs_integrity_summary(conn)
 
         # Phase 3 Step 4.3: notify backlog snapshot while DB is open.
         notifications = build_self_watch_notifications(conn)
@@ -845,24 +1008,8 @@ def build_status():
             "last_observation": observations[domain],
         }
 
-    # --- STEP3_PBS_STORE_STATUS attach ---
-    try:
-        _sum = pbs_store_summary(backup_payload) if backup_payload else None
-        if _sum is not None:
-            domains["BACKUP"]["pbs_store"] = _sum
-            if isinstance(_sum.get("timemachine"), dict):
-                domains["BACKUP"]["timemachine"] = _sum["timemachine"]
-            if isinstance(_sum.get("phones"), dict):
-                domains["BACKUP"]["phones"] = _sum["phones"]
-            if isinstance(_sum.get("messages"), dict):
-                domains["BACKUP"]["messages"] = _sum["messages"]
-            if isinstance(_sum.get("host_verify"), dict):
-                domains["BACKUP"]["host_verify"] = _sum["host_verify"]
-            if isinstance(_sum.get("rsync_filebackups"), dict):
-                domains["BACKUP"]["rsync_filebackups"] = _sum["rsync_filebackups"]
-    except Exception:
-        pass
-    # --- STEP3_PBS_STORE_STATUS attach end ---
+    attach_backup_summary(domains["BACKUP"], backup_payload)
+    domains["ZFS"]["integrity"] = zfs_integrity
 
     ai_by_incident = latest_ai_explanations(conn)
 
@@ -887,8 +1034,9 @@ def build_status():
 
     # Phase 3 Step 4.3: freshness + units + notify backlog (still additive).
     # overall_status remains incident-based (unchanged); coupling later.
-    freshness = build_freshness(observations)
-    units = build_self_watch_units()
+    watched = enabled_status_domains()
+    freshness = build_freshness(observations, domains=watched)
+    units = build_self_watch_units(watched)
     self_watch = {
         "status": self_watch_status_from_parts(
             freshness,

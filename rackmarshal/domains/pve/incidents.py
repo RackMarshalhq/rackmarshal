@@ -4,10 +4,12 @@ import argparse
 import json
 import sqlite3
 import subprocess
+from rackmarshal.process import run as run_process, LOCAL_STAGE_TIMEOUT_SECONDS
 import sys
 from pathlib import Path
 
 from rackmarshal.core.config import install_root, state_db, venv_python
+from rackmarshal.domains.start_marker import StartMarkerRefused, resolve_checkpoint
 
 # Phase 2 Step 13: derive PYTHON/COMPARATOR from config helpers
 # (defaults = today's layout).
@@ -28,14 +30,18 @@ class IncidentProcessorError(Exception):
 
 
 def run_comparator(observation_id):
-    result = subprocess.run(
-        COMPARATOR + [
-            "--observation-id",
-            str(observation_id),
-        ],
-        text=True,
-        capture_output=True,
-    )
+    try:
+        result = run_process(
+            COMPARATOR + [
+                "--observation-id",
+                str(observation_id),
+            ],
+            text=True,
+            capture_output=True,
+            timeout=LOCAL_STAGE_TIMEOUT_SECONDS,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise IncidentProcessorError("local command timed out; stage incomplete") from None
 
     if result.returncode != 0:
         detail = result.stderr.strip()
@@ -222,9 +228,12 @@ def preflight_processing_order(observation_id):
         checkpoint = checkpoint_row["observation_id"]
 
         if checkpoint is None:
-            raise IncidentProcessorError(
-                "incident processing ledger has no checkpoint"
-            )
+            try:
+                checkpoint = resolve_checkpoint(
+                    connection, "pve", observation_id, False
+                )
+            except StartMarkerRefused as exc:
+                raise IncidentProcessorError(str(exc)) from None
 
         expected_observation_id = (
             expected_next_pve_observation(
@@ -344,9 +353,12 @@ def process(observation_id):
         checkpoint = checkpoint_row["observation_id"]
 
         if checkpoint is None:
-            raise IncidentProcessorError(
-                "incident processing ledger has no checkpoint"
-            )
+            try:
+                checkpoint = resolve_checkpoint(
+                    connection, "pve", observation_id, True
+                )
+            except StartMarkerRefused as exc:
+                raise IncidentProcessorError(str(exc)) from None
 
         expected_observation_id = (
             expected_next_pve_observation(

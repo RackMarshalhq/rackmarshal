@@ -17,7 +17,7 @@ The standard uninstall:
 - **preserves** `/var/lib/rackmarshal`
 - leaves the service account available
 
-This behavior is intentional so configuration and operational state survive an uninstall/reinstall cycle.
+Configuration and operational state survive standard removal. Retain lifecycle transaction and preparation receipts separately before any separately authorized uninstall; they are under `/opt/rackmarshal`.
 
 ## Purge
 
@@ -36,4 +36,4 @@ Purge additionally removes:
 
 ## Reinstallation after standard uninstall
 
-Run the normal installer again. The preserved configuration and database are reused and pending migrations are applied.
+The 1.3 fresh installer refuses to run when any RackMarshal installation path, service account or unit is still present, including after a standard uninstall that preserved state. Do not run it as an upgrade or delete preserved state to get past that check. To start over, use `--purge` (after backing up anything you want to keep) or a fresh container or VM. See [UPGRADE.md](UPGRADE.md).
