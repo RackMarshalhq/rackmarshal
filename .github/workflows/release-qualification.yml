@@ -1,9 +1,16 @@
 name: Release Qualification Upload
 # Uploads the release-qualification evidence that Release Build reads. It builds and publishes nothing.
-# How to use: put release.json and its receipt files in one folder on a branch (the evidence is then
-# visible to anyone who can read this repository, so it must already be sanitized), run this workflow
-# on that branch, and pass this run's id to Release Build as qualification_run_id.
+# How to use: put release.json and its receipt files in qualification/evidence/<tag>/ on a branch named
+# qualification-evidence/<tag> (for example qualification-evidence/v1.3.0) and push it. The evidence is
+# then visible to anyone who can read this repository, so it must already be sanitized. Pass this run's
+# id to Release Build as qualification_run_id.
+# GitHub only offers hand-started (workflow_dispatch) workflows that also exist on the default branch,
+# so the push trigger is the way to run this from a release line; workflow_dispatch remains for when it
+# is on the default branch.
 on:
+  push:
+    branches:
+      - 'qualification-evidence/**'
   workflow_dispatch:
     inputs:
       evidence_folder:
@@ -20,13 +27,31 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: '3.11'
+      - name: Choose the evidence folder
+        id: folder
+        env:
+          EVENT: ${{ github.event_name }}
+          INPUT_FOLDER: ${{ inputs.evidence_folder }}
+          BRANCH: ${{ github.ref_name }}
+        run: |
+          if [ "$EVENT" = "push" ]; then
+            tag="${BRANCH#qualification-evidence/}"
+            if ! printf '%s' "$tag" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+(-rc[0-9]+)?$'; then
+              echo "Branch must be qualification-evidence/<tag>, for example qualification-evidence/v1.3.0" >&2
+              exit 1
+            fi
+            folder="qualification/evidence/$tag"
+          else
+            folder="$INPUT_FOLDER"
+          fi
+          echo "path=$folder" >> "$GITHUB_OUTPUT"
       - name: Check the evidence folder (plain JSON only, receipts match, no private names)
         env:
-          EVIDENCE_FOLDER: ${{ inputs.evidence_folder }}
+          EVIDENCE_FOLDER: ${{ steps.folder.outputs.path }}
         run: python scripts/check-qualification-bundle.py "$EVIDENCE_FOLDER"
       - uses: actions/upload-artifact@v7
         with:
           name: release-qualification
-          path: ${{ inputs.evidence_folder }}/*.json
+          path: ${{ steps.folder.outputs.path }}/*.json
           if-no-files-found: error
           retention-days: 90

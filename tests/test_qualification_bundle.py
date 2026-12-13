@@ -111,6 +111,13 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn("name: release-qualification\n", text)
         self.assertIn('"$EVIDENCE_FOLDER"', text)
 
+    def test_upload_workflow_runs_on_push_to_an_evidence_branch(self):
+        text = (ROOT / ".github" / "workflows" / "release-qualification.yml").read_text()
+        self.assertIn("  push:\n    branches:\n      - 'qualification-evidence/**'\n", text)
+        self.assertIn('folder="qualification/evidence/$tag"', text)
+        # The folder name is checked before it is used, so a branch cannot point the upload elsewhere.
+        self.assertLess(text.index("grep -Eq '^v[0-9]+"), text.index('folder="qualification/evidence/$tag"'))
+
 
 if __name__ == "__main__":
     unittest.main()
